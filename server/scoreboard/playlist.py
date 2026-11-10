@@ -22,7 +22,7 @@ def build(r: Renderer, cfg: Config, games: list[Game], now: datetime, note: str 
     live_hold = int(disp["live_page_seconds"] * 1000)
     if not games:
         msg = note or "今日沒有追蹤的比賽"
-        return [Page("idle", 15000, r.idle(now, msg=msg), clock_msg=msg)]
+        return [Page("idle", 15000, r.idle(now, msg=msg), clock_msg=msg, id="idle")]
     if not full:
         f1_live = [g for g in games if g.league == "F1" and g.state == "live"]
         if f1_live:
@@ -38,7 +38,8 @@ def build(r: Renderer, cfg: Config, games: list[Game], now: datetime, note: str 
     chunks = [games[i : i + n] for i in range(0, len(games), n)]
     for i, chunk in enumerate(chunks):
         live = any(g.state == "live" for g in chunk)
-        pages.append(Page("overview", hold, r.overview(chunk, now, i + 1, len(chunks), tomorrow), live))
+        pages.append(Page("overview", hold, r.overview(chunk, now, i + 1, len(chunks), tomorrow), live,
+                          id=f"ov:{i}"))
         for g in chunk:
             if not only_started or g.state in ("live", "final"):
                 pages.append(_game_page(r, g, now, hold, live_hold, tomorrow))
@@ -47,7 +48,11 @@ def build(r: Renderer, cfg: Config, games: list[Game], now: datetime, note: str 
 
 def _game_page(r: Renderer, g: Game, now: datetime, hold: int, live_hold: int, tomorrow: bool = False) -> Page:
     live = g.state == "live"
-    return Page("game", live_hold if live else hold, r.game(g, now, tomorrow), live)
+    return Page("game", live_hold if live else hold, r.game(g, now, tomorrow), live, id=page_id(g))
+
+
+def page_id(g: Game) -> str:
+    return f"g:{g.league}:{g.id}"
 
 
 def clock_break_ms(cfg: Config, now: datetime) -> int:
@@ -75,7 +80,7 @@ def clock_page(r: Renderer, games: list[Game], now: datetime, tomorrow: bool = F
         msg = f"{'明日' if tomorrow else '今日'}共 {len(games)} 場比賽"
     else:
         msg = ""
-    return Page("clock", 15000, r.idle(now, msg=msg), clock_msg=msg)
+    return Page("clock", 15000, r.idle(now, msg=msg), clock_msg=msg, id="clock")
 
 
 def _parse_hm(s: str) -> dtime:

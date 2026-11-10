@@ -16,6 +16,7 @@ static MatrixPanel_I2S_DMA *display = nullptr;
 static Preferences prefs;
 static char serverUrl[128] = DEFAULT_SERVER_URL;
 static uint16_t frame[FRAME_W * FRAME_H];
+static uint16_t *rx = frame;  // 下載用的緩衝區：有記憶體就另外配一塊，下載失敗時 frame[] 才不會被寫壞（才能重畫加上斷線紅點）
 
 static int page = 0;   // 下一次要抓的頁
 static int shown = 0;  // 目前顯示中的頁
@@ -25,6 +26,10 @@ static uint32_t refreshMs = 0;    // 伺服器要求的重抓間隔：這頁有�
 static uint32_t nextRefresh = 0;
 static bool paused = false;
 static int fails = 0;
+static bool redo = false;       // 下一次抓畫面改成重抓目前這頁（跑馬燈跑完）
+static bool offline = false;    // 最近一次抓畫面失敗：右上角畫一個紅點
+static char shownId[64] = "";   // 目前顯示中的頁面編號（伺服器的 X-Page-Id），重抓用 ?id=，下一頁用 ?after=
+static char frameVer[16] = "";  // 目前畫面的版本（X-Frame-Ver），重抓時帶上，畫面沒變伺服器就回 304
 static uint8_t brightness = 128;
 
 // 整點跑馬燈：伺服器在畫面回應標頭告訴看板「還有幾毫秒要跑」，時間到再下載長圖、在看板上自己捲動
@@ -90,6 +95,7 @@ static void drawFrame() {
       display->drawPixel(x, y, row[x]);
     }
   }
+  if (offline) display->fillRect(FRAME_W - 2, 0, 2, 2, 0xF800);  // 連不到伺服器：右上角紅點
   display->flipDMABuffer();
 }
 
@@ -278,47 +284,80 @@ static bool runMarquee() {
 
 // ---------- 網路 ----------
 
-// 抓第 p 頁畫面到 frame[]，成功回傳 true，並更新總頁數 / 停留時間 / 重抓間隔 / 亮度
-static bool fetchFrame(int p, uint32_t &holdMs) {
+static String urlEncode(const char *s) {
+  String out;
+  for (; *s; s++) {
+    char c = *s;
+    if (isalnum((unsigned char)c) || c == '-' || c == '_' || c == '.' || c == ':') {
+      out += c;
+    } else {
+      char hex[4];
+      snprintf(hex, sizeof(hex), "%%%02X", (uint8_t)c);
+      out += hex;
+    }
+  }
+  return out;
+}
+
+enum FetchResult { FETCH_FAIL, FETCH_NEW, FETCH_SAME };
+
+// refresh = true：重抓目前這頁（畫面沒變伺服器回 304 → FETCH_SAME）；false：要下一頁。
+// 成功時更新 frame[]、總頁數 / 停留時間 / 重抓間隔 / 亮度；moved = 伺服器給的是另一頁（原本那頁不見了、被插隊）
+static FetchResult fetchFrame(bool refresh, uint32_t &holdMs, bool &moved) {
   HTTPClient http;
-  String url = String(serverUrl) + "/frame?page=" + p;
-  if (!http.begin(url)) return false;
-  const char *keys[] = {"X-Pages",    "X-Hold-Ms",  "X-Brightness",   "X-Refresh-Ms", "X-Chime-In",
-                        "X-Chime-Id", "X-Chime-Ver", "X-Chime-Volume", "X-Marquee-In", "X-Marquee-Id"};
-  http.collectHeaders(keys, 10);
+  // 新伺服器看 id / after，舊伺服器只看 page，兩種都帶
+  String url = String(serverUrl) + "/frame?page=" + (refresh ? shown : page);
+  if (refresh) {
+    url += String("&id=") + urlEncode(shownId) + "&v=" + frameVer;
+  } else {
+    url += String("&after=") + urlEncode(shownId);
+  }
+  if (!http.begin(url)) return FETCH_FAIL;
+  const char *keys[] = {"X-Pages",    "X-Hold-Ms",   "X-Brightness",   "X-Refresh-Ms", "X-Chime-In",  "X-Chime-Id",
+                        "X-Chime-Ver", "X-Chime-Volume", "X-Marquee-In", "X-Marquee-Id", "X-Page",      "X-Page-Id",
+                        "X-Frame-Ver"};
+  http.collectHeaders(keys, sizeof(keys) / sizeof(keys[0]));
   http.setTimeout(6000);
 
   int code = http.GET();
   const size_t need = sizeof(frame);
-  if (code != 200 || http.getSize() != (int)need) {
+  if (code != 304 && (code != 200 || http.getSize() != (int)need)) {
     Serial.printf("GET %s -> %d (size %d)\n", url.c_str(), code, http.getSize());
     http.end();
-    return false;
+    return FETCH_FAIL;
   }
 
-  // 直接讀進 frame[]；只有完整收到才會呼叫 drawFrame()，所以讀到一半失敗不會顯示殘缺畫面
-  uint8_t *buf = reinterpret_cast<uint8_t *>(frame);
-  WiFiClient *stream = http.getStreamPtr();
-  size_t got = 0;
-  uint32_t t0 = millis();
-  while (got < need && millis() - t0 < 6000) {
-    size_t avail = stream->available();
-    if (avail) {
-      got += stream->readBytes(buf + got, min(avail, need - got));
-    } else {
-      delay(1);
+  if (code == 200) {
+    // 先讀進 rx，完整收到才複製到 frame[]，讀到一半失敗不會顯示殘缺畫面
+    uint8_t *buf = reinterpret_cast<uint8_t *>(rx);
+    WiFiClient *stream = http.getStreamPtr();
+    size_t got = 0;
+    uint32_t t0 = millis();
+    while (got < need && millis() - t0 < 6000) {
+      size_t avail = stream->available();
+      if (avail) {
+        got += stream->readBytes(buf + got, min(avail, need - got));
+      } else {
+        delay(1);
+      }
     }
+    if (got != need) {
+      http.end();
+      return FETCH_FAIL;
+    }
+    // ESP32 是 little-endian，與伺服器輸出的 RGB565 位元組順序一致，不用再轉換
+    if (rx != frame) memcpy(frame, rx, need);
   }
-  if (got != need) {
-    http.end();
-    return false;
-  }
-  // ESP32 是 little-endian，與伺服器輸出的 RGB565 位元組順序一致，不用再轉換
 
+  String id = http.header("X-Page-Id");
+  moved = refresh && strcmp(id.c_str(), shownId) != 0;
+  strlcpy(shownId, id.c_str(), sizeof(shownId));
+  strlcpy(frameVer, http.header("X-Frame-Ver").c_str(), sizeof(frameVer));
   pageCount = max(1L, http.header("X-Pages").toInt());
+  shown = http.hasHeader("X-Page") ? (int)http.header("X-Page").toInt() : (refresh ? shown : page);
   holdMs = max(1000L, http.header("X-Hold-Ms").toInt());
   long r = http.header("X-Refresh-Ms").toInt();
-  refreshMs = r > 0 ? max(200L, r) : 0;  // 時鐘頁 250ms（秒數才不會跳號），比賽頁 2 秒
+  refreshMs = r > 0 ? max(200L, r) : 0;  // 時鐘頁 250ms（秒數才不會跳號），其他頁 2 秒（沒變會回 304）
   String chimeIn = http.header("X-Chime-In");
   chimeOnHeaders(chimeIn.length() ? chimeIn.toInt() : -1, http.header("X-Chime-Id"), http.header("X-Chime-Ver"),
                  http.hasHeader("X-Chime-Volume") ? http.header("X-Chime-Volume").toInt() : -1);
@@ -330,7 +369,24 @@ static bool fetchFrame(int p, uint32_t &holdMs) {
     display->setBrightness8(brightness);
   }
   http.end();
-  return true;
+  return code == 304 ? FETCH_SAME : FETCH_NEW;
+}
+
+// 抓完之後更新畫面與斷線紅點
+static void afterFetch(FetchResult r) {
+  bool wasOffline = offline;
+  if (r == FETCH_FAIL) {
+    offline = true;
+    if (++fails >= FAILS_BEFORE_ERROR) {
+      showText("NO SERVER", serverUrl, 0xF800);
+    } else if (!wasOffline && rx != frame) {
+      drawFrame();  // frame[] 沒被寫壞：重畫目前畫面，加上紅點
+    }
+    return;
+  }
+  fails = 0;
+  offline = false;
+  if (r == FETCH_NEW || wasOffline) drawFrame();
 }
 
 // ---------- 按鈕 ----------
@@ -356,6 +412,8 @@ void setup() {
   WiFi.setSleep(false);  // 關掉 WiFi 省電模式，抓畫面和無線更新都比較穩
   setupOta();
   chimeSetup();
+  void *b = psramFound() ? ps_malloc(sizeof(frame)) : malloc(sizeof(frame));  // 面板的 DMA 緩衝區先配好，剩下的才給這裡
+  if (b) rx = static_cast<uint16_t *>(b);
   if (PIN_BTN_NEXT >= 0) pinMode(PIN_BTN_NEXT, INPUT_PULLUP);
   if (PIN_BTN_PAUSE >= 0) pinMode(PIN_BTN_PAUSE, INPUT_PULLUP);
   Serial.printf("server: %s\n", serverUrl);
@@ -365,26 +423,28 @@ void loop() {
   ArduinoOTA.handle();  // 隨時接受無線更新
   chimeLoop(serverUrl);  // 整點報時：時間到就在背景播放
   if (runMarquee()) {    // 整點跑馬燈：跑完重新抓目前這頁
-    page = shown;
+    redo = true;
     holdUntil = 0;
+    frameVer[0] = 0;  // 不帶版本，伺服器一定回整張畫面
     return;
   }
 
   if (pressed(PIN_BTN_NEXT)) {
-    page = (page + 1) % pageCount;
-    holdUntil = 0;
+    holdUntil = 0;  // 馬上抓下一頁
   }
   if (pressed(PIN_BTN_PAUSE)) {
     paused = !paused;
-    page = shown;
   }
 
   if (millis() < holdUntil) {
     if (refreshMs && millis() >= nextRefresh) {
-      // 停留期間重抓同一頁：只更新比分，不換頁、也不延長停留時間
-      uint32_t ignored;
-      if (fetchFrame(shown, ignored)) drawFrame();
-      nextRefresh = millis() + refreshMs;
+      // 停留期間重抓同一頁：畫面沒變伺服器回 304；伺服器換了一頁（原本那頁不見了）就照新頁的停留時間
+      uint32_t holdMs;
+      bool moved = false;
+      FetchResult r = fetchFrame(true, holdMs, moved);
+      afterFetch(r);
+      if (r != FETCH_FAIL && moved) holdUntil = millis() + holdMs;
+      nextRefresh = millis() + (r == FETCH_FAIL ? 3000 : refreshMs);
     }
     delay(20);
     return;
@@ -398,19 +458,17 @@ void loop() {
   }
 
   uint32_t holdMs = 8000;
-  if (fetchFrame(page, holdMs)) {
-    fails = 0;
-    shown = page;
-    drawFrame();
-    if (paused) {
-      holdMs = min<uint32_t>(holdMs, 10000);  // 暫停時仍定期重抓同一頁，比分才會即時更新
-    } else {
-      page = (page + 1) % pageCount;
-    }
+  bool moved = false;
+  // 暫停時重抓同一頁（比分照樣更新），否則要下一頁
+  FetchResult r = fetchFrame(paused || redo, holdMs, moved);
+  redo = false;
+  afterFetch(r);
+  if (r != FETCH_FAIL) {
+    if (paused) holdMs = min<uint32_t>(holdMs, 10000);
+    page = (shown + 1) % pageCount;  // 舊伺服器用的頁碼
     holdUntil = millis() + holdMs;
     nextRefresh = millis() + refreshMs;
   } else {
-    if (++fails >= FAILS_BEFORE_ERROR) showText("NO SERVER", serverUrl, 0xF800);
     holdUntil = millis() + 3000;
   }
 }

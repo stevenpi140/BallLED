@@ -2,6 +2,8 @@
 
 回應標頭：
   X-Page / X-Pages  這是第幾頁 / 總共幾頁
+  X-Page-Id         這頁的穩定編號；看板重抓同一頁用 ?id=，要下一頁用 ?after=（舊韌體的 ?page=N 照樣能用）
+  X-Frame-Ver       畫面內容的版本；重抓時帶 &v=，畫面沒變就回 304 空回應，省流量也不用重畫
   X-Hold-Ms         這頁要停留多久（毫秒）
   X-Brightness      建議亮度 0-255
   X-Refresh-Ms      這頁有進行中的比賽時，停留期間每隔多久重抓一次（0 = 不用重抓）
@@ -16,6 +18,7 @@ import os
 from contextlib import asynccontextmanager
 from datetime import datetime
 import time
+import zlib
 from io import BytesIO
 
 from fastapi import FastAPI, Query, Request, Response
@@ -59,6 +62,9 @@ app = FastAPI(title="Scoreboard", lifespan=lifespan)
 
 
 _cache: dict = {"key": None, "pages": None}
+_where: dict[str, list[str]] = {}  # 每個頁面編號最後一次出現時的整份頁面清單：那頁消失時，從它原本的位置接下去
+_resume: dict[str, str] = {}  # 看板 IP -> 時鐘插播開始前最後顯示的頁：插播結束後從那裡接下去
+TRANSIENT = ("clock", "idle")
 
 
 def _pages():
@@ -77,6 +83,10 @@ def _pages():
         else:
             pages = playlist.build(renderer, cfg, games, now, note, tomorrow)
         _cache["key"], _cache["pages"] = key, pages
+        ids = [p.id for p in pages]
+        if not set(ids) & set(TRANSIENT):
+            for i in ids:
+                _where[i] = ids
     return now, games, _cache["pages"]
 
 
@@ -90,32 +100,74 @@ def _hold_ms(p, now) -> int:
     return p.hold_ms
 
 
+def _pick(pages, ip: str, id: str | None, after: str | None, page: int) -> int:
+    """決定這次要給哪一頁。
+
+    id：重抓同一頁（那頁不見了，就給它原本位置的下一頁）；after：給這頁的下一頁；兩個都沒有：舊韌體的頁碼。
+    """
+    ids = [p.id for p in pages]
+    if id is not None:
+        if id in ids:
+            return ids.index(id)
+        after = id
+    if after is None:
+        return page % len(pages)
+    if ids[0] in TRANSIENT:  # 時鐘插播中：記住插播前播到哪
+        if after and after not in TRANSIENT:
+            _resume[ip] = after
+        return 0
+    if after in TRANSIENT and ip in _resume:
+        after = _resume.pop(ip)
+    if after in ids:
+        return (ids.index(after) + 1) % len(ids)
+    snap = _where.get(after)
+    if snap:
+        k = snap.index(after)
+        for nid in snap[k + 1 :] + snap[:k]:
+            if nid in ids:
+                return ids.index(nid)
+    return 0
+
+
+def _body(p, now) -> bytes:
+    if p.clock_msg is not None:  # 時鐘頁：用現在的時間重畫（含秒）
+        return Renderer.rgb565(renderer.idle(now, msg=p.clock_msg))
+    if getattr(p, "_rgb565", None) is None:
+        p._rgb565 = Renderer.rgb565(p.image)
+    return p._rgb565
+
+
 @app.get("/frame")
-def frame(request: Request, page: int = Query(0, ge=0)):
+def frame(request: Request, page: int = Query(0, ge=0), id: str | None = None, after: str | None = None,
+          v: str = ""):
     now, games, pages = _pages()
-    _board.update(last_seen=time.time(), ip=request.client.host if request.client else "", page=page)
-    idx = page % len(pages)
+    ip = request.client.host if request.client else ""
+    idx = _pick(pages, ip, id, after, page)
     p = pages[idx]
-    image = p.image
-    refresh = int(cfg.raw["poll"]["screen_refresh_seconds"] * 1000) if p.live else 0
+    _board.update(last_seen=time.time(), ip=ip, page=idx, page_id=p.id)
+    body = _body(p, now)
+    ver = format(zlib.crc32(body), "08x")
+    # 停留期間看板每 2 秒來問一次（畫面沒變就回 304）；時鐘頁 0.25 秒一次，秒數才會走
+    refresh = int(cfg.raw["poll"]["screen_refresh_seconds"] * 1000)
     if p.clock_msg is not None:
-        # 時鐘頁：用現在的時間重畫（含秒），看板停留期間每 0.25 秒重抓一次，秒數才會走
-        image = renderer.idle(now, msg=p.clock_msg)
         refresh = CLOCK_REFRESH_MS
-    return Response(
-        content=Renderer.rgb565(image),
-        media_type="application/octet-stream",
-        headers={
-            "X-Page": str(idx),
-            "X-Pages": str(len(pages)),
-            "X-Hold-Ms": str(_hold_ms(p, now)),
-            "X-Brightness": str(playlist.brightness(cfg, now, any(g.state == "live" for g in games))),
-            "X-Refresh-Ms": str(refresh),
-            "Cache-Control": "no-store",
-            **chime.headers(now),
-            **marquee.headers(now),
-        },
-    )
+    elif id is None and after is None and not p.live:
+        refresh = 0  # 舊韌體不會帶版本，非比賽頁不用整張重抓
+    headers = {
+        "X-Page": str(idx),
+        "X-Pages": str(len(pages)),
+        "X-Page-Id": p.id,
+        "X-Frame-Ver": ver,
+        "X-Hold-Ms": str(_hold_ms(p, now)),
+        "X-Brightness": str(playlist.brightness(cfg, now, any(g.state == "live" for g in games))),
+        "X-Refresh-Ms": str(refresh),
+        "Cache-Control": "no-store",
+        **chime.headers(now),
+        **marquee.headers(now),
+    }
+    if id is not None and id == p.id and v == ver:
+        return Response(status_code=304, headers=headers)
+    return Response(content=body, media_type="application/octet-stream", headers=headers)
 
 
 @app.get("/marquee.bin")

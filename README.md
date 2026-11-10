@@ -141,7 +141,7 @@ python -m scoreboard serve --port 8080
 | 網址 | 用途 |
 |---|---|
 | `/` | 網頁預覽所有頁面 |
-| `/frame?page=N` | 給 ESP32 用的 RGB565 原始畫面（標頭帶 `X-Pages`、`X-Hold-Ms`、`X-Brightness`） |
+| `/frame?after=ID`、`/frame?id=ID&v=VER` | 給 ESP32 用的 RGB565 原始畫面。每頁有穩定的編號（`X-Page-Id`），看板用 `after` 要下一頁、用 `id` 重抓同一頁；畫面沒變時回 304。比賽狀態改變讓頁面增減時，輪播也不會跳號或重複。舊韌體的 `?page=N` 照樣能用 |
 | `/api/games` | 今天的比賽（JSON） |
 | `/api/status` | 各聯盟最後更新時間與錯誤訊息 |
 | `POST /api/refresh` | 立刻重抓 |

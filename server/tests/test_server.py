@@ -143,3 +143,58 @@ def test_clock_pages_tick_every_request(monkeypatch):
     # 有比賽、不在插播時段：比賽頁不重抓
     with _client(monkeypatch, [g for g in demo_games(server.cfg) if g.state == "final"]) as c:
         assert c.get("/frame").headers["X-Refresh-Ms"] == "0"
+
+
+def test_page_ids_follow_after_and_refresh(monkeypatch):
+    games = _no_f1()
+    with _client(monkeypatch, games) as c:
+        server._cache["key"] = None
+        first = c.get("/frame", params={"after": ""}).headers
+        ids = [first["X-Page-Id"]]
+        for _ in range(int(first["X-Pages"]) - 1):
+            ids.append(c.get("/frame", params={"after": ids[-1]}).headers["X-Page-Id"])
+        assert ids[0] == "ov:0" and len(set(ids)) == len(ids)  # 一圈每頁剛好一次
+        assert c.get("/frame", params={"after": ids[-1]}).headers["X-Page-Id"] == ids[0]  # 繞回第一頁
+        # 重抓同一頁：版本相同就回 304，不帶畫面
+        r = c.get("/frame", params={"id": ids[1]})
+        assert r.headers["X-Page-Id"] == ids[1] and r.headers["X-Refresh-Ms"] == "2000"
+        r2 = c.get("/frame", params={"id": ids[1], "v": r.headers["X-Frame-Ver"]})
+        assert r2.status_code == 304 and r2.content == b""
+        assert c.get("/frame", params={"id": ids[1], "v": "old"}).status_code == 200
+
+
+def test_page_disappears_mid_hold(monkeypatch):
+    """看板正停在某場的單場頁，那場的頁面因為輪播規則被拿掉：從它原本的位置接下去，不會跳到別的地方。"""
+    import copy
+
+    games = copy.deepcopy(_no_f1())  # 道奇(live)、勇士(live)、中信(pre)、國王(pre)、PLG(final)
+    with _client(monkeypatch, games) as c:
+        server._cache["key"] = None
+        ids = []
+        h = c.get("/frame", params={"after": ""}).headers
+        while h["X-Page-Id"] not in ids:
+            ids.append(h["X-Page-Id"])
+            h = c.get("/frame", params={"after": ids[-1]}).headers
+        nba = "g:NBA:d2"
+        after_nba = ids[(ids.index(nba) + 1) % len(ids)]
+        games[1].state = "pre"  # 假裝 NBA 這場的單場頁不見了（未開打不出單場頁）
+        server._cache["key"] = None
+        r = c.get("/frame", params={"id": nba})
+        assert r.headers["X-Page-Id"] == after_nba
+
+
+def test_clock_break_resumes_where_it_left(monkeypatch):
+    from scoreboard import playlist
+
+    with _client(monkeypatch, _no_f1()) as c:
+        server._cache["key"] = None
+        a = c.get("/frame", params={"after": "ov:0"}).headers["X-Page-Id"]
+        b = c.get("/frame", params={"after": a}).headers["X-Page-Id"]
+        monkeypatch.setitem(server.cfg.raw, "clock_break", {"enabled": True})
+        monkeypatch.setattr(playlist, "clock_break_ms", lambda cfg, now: 45_000)
+        server._cache["key"] = None
+        assert c.get("/frame", params={"after": a}).headers["X-Page-Id"] == "clock"
+        assert c.get("/frame", params={"after": "clock"}).headers["X-Page-Id"] == "clock"
+        monkeypatch.setattr(playlist, "clock_break_ms", lambda cfg, now: 0)
+        server._cache["key"] = None
+        assert c.get("/frame", params={"id": "clock"}).headers["X-Page-Id"] == b  # 插播結束：接著播 a 的下一頁
