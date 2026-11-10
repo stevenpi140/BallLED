@@ -101,7 +101,7 @@ class Aggregator:
                     g.extra.pop("stale", None)
 
     def is_favorite(self, g: Game) -> bool:
-        return g.race is None and any(self.cfg.favorite(t.code, t.name, t.full) for t in (g.away, g.home))
+        return g.race is None and any(self.cfg.favorite(t.code, t.name, t.full, league=g.league) for t in (g.away, g.home))
 
     def _track(self, old: list[Game], new: list[Game]):
         """和上一次的資料比較：記下得分（插隊、標黃用）和剛變成終場的時間，寫進每場的 extra。"""
@@ -127,7 +127,7 @@ class Aggregator:
         if g.away.score == g.home.score:
             return
         winner = g.away if g.away.score > g.home.score else g.home
-        if self.cfg.favorite(winner.code, winner.name, winner.full):
+        if self.cfg.favorite(winner.code, winner.name, winner.full, league=g.league):
             try:
                 self.on_win(g, winner)
             except Exception as e:  # 慶祝失敗不影響比分更新

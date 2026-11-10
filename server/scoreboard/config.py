@@ -100,9 +100,20 @@ class Config:
         teams = self.league(league_key).get("teams") or []
         return not teams or _matches(teams, names)
 
-    def favorite(self, *names: str) -> bool:
-        """這隊在 favorites（主隊）清單裡。"""
-        return _matches(self.raw.get("favorites") or [], names)
+    def favorite(self, *names: str, league: str = "") -> bool:
+        """這隊在 favorites（主隊）清單裡。
+
+        「MLB:PHI」這種有聯盟前綴的只比對那個聯盟（費城人和七六人的縮寫都是 PHI）；
+        沒有前綴的「中信」「LAD」照舊比對所有聯盟。
+        """
+        plain, scoped = [], []
+        for f in self.raw.get("favorites") or []:
+            lg, sep, team = str(f).partition(":")
+            if not sep:
+                plain.append(f)
+            elif lg.strip().upper() == league.upper():
+                scoped.append(team.strip())
+        return _matches(plain, names) or _matches(scoped, names)
 
 
 def _matches(teams: list, names) -> bool:

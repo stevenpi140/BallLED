@@ -397,13 +397,21 @@ const LEAGUE_ORDER = ["cpbl", "mlb", "nba", "tpbl", "plg", "f1"];
 
 const favOpen = new Set(["cpbl", "tpbl", "plg"]);  // 主隊分組預設展開台灣的聯盟
 
-function favLabel(value) {
-  for (const lg of LEAGUE_ORDER) {
+// 主隊存成「MLB:PHI」：費城人和七六人的縮寫都是 PHI、PLG 和 MLB 都有「勇士」，要帶聯盟才分得出來
+const favKey = (lg, value) => `${lg.toUpperCase()}:${value}`;
+
+function favLabel(fav) {
+  const i = fav.indexOf(":");
+  if (i > 0) {
+    const lg = fav.slice(0, i).toLowerCase(), value = fav.slice(i + 1);
     const o = (meta.teams[lg] || []).find((t) => t.value === value);
-    if (o) return o.label;
+    return `${meta.league_names[lg] || lg} ${o ? o.label : value}`;
   }
-  return value;
+  return `${fav}（所有聯盟，請點下面選一隊）`;  // 舊寫法沒有聯盟前綴：每個聯盟同名的隊都算
 }
+
+// 這個聯盟的這隊是不是主隊（有前綴的完全相同，或舊寫法沒前綴的同名）
+const isFav = (lg, value) => draft.favorites.includes(favKey(lg, value)) || draft.favorites.includes(value);
 
 function chip(label, on, attrs) {
   return `<button type="button" class="chip${on ? " on" : ""}" ${attrs} aria-pressed="${on}">${esc(label)}</button>`;
@@ -421,7 +429,7 @@ function renderSettings() {
     if (!opts.length) continue;
     const open = favOpen.has(lg) ? " open" : "";
     html += `<details class="fav-group" data-group="${lg}"${open}><summary>${esc(meta.league_names[lg])}</summary><div class="chips">` +
-      opts.map((t) => chip(t.label, v.favorites.includes(t.value), `data-fav="${esc(t.value)}"`)).join("") +
+      opts.map((t) => chip(t.label, isFav(lg, t.value), `data-lg="${lg}" data-value="${esc(t.value)}"`)).join("") +
       `</div></details>`;
   }
   $("favChips").innerHTML = html;
@@ -476,9 +484,21 @@ $("favChips").addEventListener("toggle", (e) => {
   if (g) e.target.open ? favOpen.add(g) : favOpen.delete(g);
 }, true);
 $("favChips").onclick = (e) => {
-  const el = e.target.closest("[data-fav]");
-  if (!el) return;
-  toggle(draft.favorites, el.dataset.fav);
+  const picked = e.target.closest("[data-fav]");  // 上面「已選」的：點一下取消
+  const opt = e.target.closest("[data-value]");   // 下面分組裡的球隊
+  if (picked) {
+    toggle(draft.favorites, picked.dataset.fav);
+  } else if (opt) {
+    const { lg, value } = opt.dataset;
+    const key = favKey(lg, value);
+    if (isFav(lg, value)) {
+      draft.favorites = draft.favorites.filter((f) => f !== key && f !== value);
+    } else {
+      draft.favorites.push(key);
+    }
+  } else {
+    return;
+  }
   renderSettings();
 };
 $("favAdd").onclick = () => {
@@ -522,6 +542,14 @@ async function loadSettings() {
     const r = await fetch("/api/settings", { cache: "no-store" });
     const j = await r.json();
     meta = j; saved = j.values; draft = clone(saved);
+    // 舊寫法（沒有聯盟前綴）只對應到一個聯盟的球隊時，換成「聯盟:隊」；同時對應好幾隊（例如 PHI）的留給使用者選
+    const migrated = [];
+    for (const f of draft.favorites) {
+      const hits = f.includes(":") ? [] : LEAGUE_ORDER.filter((lg) => (meta.teams[lg] || []).some((t) => t.value === f));
+      const key = hits.length === 1 ? favKey(hits[0], f) : f;
+      if (!migrated.includes(key)) migrated.push(key);
+    }
+    draft.favorites = migrated;
     $("fileHint").textContent = `存檔會寫回伺服器的 ${j.file}（保留原本的註解，舊檔備份成 .bak），馬上生效，不用重開伺服器。`;
     renderSettings();
   } catch (e) {

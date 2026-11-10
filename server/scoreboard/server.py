@@ -343,9 +343,9 @@ def celebrate_test():
 
     if not marquee.celebrate_enabled:
         return JSONResponse({"ok": False, "error": "慶祝動畫還沒打開（設定 → 主隊贏球慶祝）"}, status_code=400)
-    team = next((t for g in agg.games() for t in (g.away, g.home) if cfg.favorite(t.code, t.name, t.full)), None)
+    team = next((t for g in agg.games() for t in (g.away, g.home) if cfg.favorite(t.code, t.name, t.full, league=g.league)), None)
     if team is None:
-        fav = next((str(f) for f in cfg.raw.get("favorites") or []), "主隊")
+        fav = next((str(f).partition(":")[2] or str(f) for f in cfg.raw.get("favorites") or []), "主隊")
         team = TeamLine(fav, fav, fav, (255, 210, 60))
     g = Game("TEST", "test", datetime.now(cfg.tz), "final", TeamLine(team.code, team.name, team.full, team.color, 5),
              TeamLine("X", "X", score=3))

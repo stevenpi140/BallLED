@@ -179,6 +179,17 @@ def test_aggregator_calls_on_win_only_for_favorite_winner():
     assert got == ["中信"]
 
 
+def test_favorite_league_prefix_separates_same_code():
+    cfg = _cfg(favorites=["MLB:PHI", "中信"])
+    assert cfg.favorite("PHI", "費城人", league="MLB")
+    assert not cfg.favorite("PHI", "七六人", league="NBA")  # 七六人的縮寫也是 PHI
+    assert cfg.favorite("CTBC", "中信", league="CPBL")  # 沒有前綴的舊寫法照舊比對所有聯盟
+    plg = _cfg(favorites=["PLG:勇士"])
+    assert plg.favorite("BRAVES", "勇士", league="PLG")
+    assert not plg.favorite("ATL", "勇士", league="MLB")
+    assert not plg.favorite("GSW", "勇士", league="NBA")
+
+
 def test_marquee_celebration_announced_until_downloaded():
     cfg = _cfg()
     m = Marquee(cfg, Chime(cfg), R)
