@@ -28,6 +28,7 @@ DEFAULTS = {
         "f1": {"enabled": True, "teams": [], "sessions": ["race", "sprint", "qualifying", "sprint_qualifying"]},
     },
     "aliases": {},
+    "favorites": [],  # 主隊：比賽排在總覽和輪播的最前面（可以混合各聯盟，寫法同 teams）
     "chime": {
         "enabled": False,
         "file": "chime.mp3",
@@ -89,13 +90,21 @@ class Config:
 
     def follows(self, league_key: str, *names: str) -> bool:
         """teams 為空代表該聯盟全部都看；否則任一隊的代碼 / 中文名有出現在清單即顯示。"""
-        teams = [str(t).upper() for t in (self.league(league_key).get("teams") or [])]
-        if not teams:
+        teams = self.league(league_key).get("teams") or []
+        return not teams or _matches(teams, names)
+
+    def favorite(self, *names: str) -> bool:
+        """這隊在 favorites（主隊）清單裡。"""
+        return _matches(self.raw.get("favorites") or [], names)
+
+
+def _matches(teams: list, names) -> bool:
+    """任一隊的代碼 / 中文名有出現在清單即算。英文縮寫要完全相同，中文可以是關鍵字（中信 → 中信兄弟）。"""
+    teams = [str(t).upper() for t in teams]
+    for n in names:
+        if not n:
+            continue
+        u = n.upper()
+        if any(t == u or (len(t) >= 2 and not t.isascii() and t in u) for t in teams):
             return True
-        for n in names:
-            if not n:
-                continue
-            u = n.upper()
-            if any(t == u or (len(t) >= 2 and not t.isascii() and t in u) for t in teams):
-                return True
-        return False
+    return False

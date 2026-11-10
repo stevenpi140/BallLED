@@ -29,7 +29,7 @@ def test_frame_endpoint(monkeypatch):
         assert r.status_code == 200
         assert len(r.content) == 128 * 64 * 2
         pages = int(r.headers["X-Pages"])
-        assert pages == 5  # 2 頁總覽 + 3 場已開打（未開打的 2 場沒有單場頁）
+        assert pages == 4  # 2 頁總覽 + 2 場進行中（未開打的 2 場、早就結束的 1 場沒有單場頁）
         assert int(r.headers["X-Hold-Ms"]) >= 1000
         assert 0 < int(r.headers["X-Brightness"]) <= 255
         # 頁碼超過總頁數會自動繞回
@@ -40,7 +40,7 @@ def test_frame_endpoint(monkeypatch):
 def test_status_and_preview(monkeypatch):
     with _client(monkeypatch, _no_f1()) as c:
         s = c.get("/api/status").json()
-        assert s["games"] == 5 and s["pages"] == 5 and s["cycle_seconds"] > 0
+        assert s["games"] == 5 and s["pages"] == 4 and s["cycle_seconds"] > 0
         assert c.get("/preview/1.png").headers["content-type"] == "image/png"
         assert "點陣看板預覽" in c.get("/").text
         assert len(c.get("/api/games").json()) == 5
@@ -56,7 +56,7 @@ def test_idle_when_no_games(monkeypatch):
 def test_live_pages_ask_for_refresh(monkeypatch):
     games = _no_f1()
     with _client(monkeypatch, games) as c:
-        heads = [c.get(f"/frame?page={i}").headers for i in range(5)]
+        heads = [c.get(f"/frame?page={i}").headers for i in range(4)]
     live = [h["X-Refresh-Ms"] for h in heads]
     assert "2000" in live and "0" in live  # 進行中的比賽要求每 2 秒重抓，其他頁不用
 
@@ -198,3 +198,25 @@ def test_clock_break_resumes_where_it_left(monkeypatch):
         monkeypatch.setattr(playlist, "clock_break_ms", lambda cfg, now: 0)
         server._cache["key"] = None
         assert c.get("/frame", params={"id": "clock"}).headers["X-Page-Id"] == b  # 插播結束：接著播 a 的下一頁
+
+
+def test_score_interrupt_jumps_then_returns(monkeypatch):
+    import time as _t
+
+    games = _no_f1()
+    with _client(monkeypatch, games) as c:
+        server._cache["key"] = None
+        server._jumped.clear()
+        server._jump_back.clear()
+        ids = ["ov:0"]
+        for _ in range(3):
+            ids.append(c.get("/frame", params={"after": ids[-1]}).headers["X-Page-Id"])
+        assert ids == ["ov:0", "g:MLB:d1", "g:NBA:d2", "ov:1"]
+        games[0].extra["scored"] = {"side": "home", "at": _t.time()}  # 道奇那場剛得分
+        server._cache["key"] = None
+        # 看板正從勇士那頁要換頁：本來該輪到總覽(5-8)，先插隊到道奇那場
+        assert c.get("/frame", params={"after": "g:NBA:d2"}).headers["X-Page-Id"] == "g:MLB:d1"
+        # 插隊那頁播完：回到原本要播的總覽(5-8)
+        assert c.get("/frame", params={"after": "g:MLB:d1"}).headers["X-Page-Id"] == "ov:1"
+        # 同一次得分不會再插隊
+        assert c.get("/frame", params={"after": "g:NBA:d2"}).headers["X-Page-Id"] == "ov:1"

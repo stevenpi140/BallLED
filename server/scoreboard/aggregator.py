@@ -19,6 +19,7 @@ import httpx
 
 from .config import Config
 from .leagues import ALL
+from .events import scoring_event
 from .leagues.base import UA
 from .models import Game
 
@@ -50,6 +51,8 @@ class Aggregator:
         self.states = [LeagueState(cls()) for cls in ALL if cfg.league(cls.key).get("enabled", True)]
         self.updated_at = 0.0
         self._task: asyncio.Task | None = None
+        self.events: dict[str, dict] = {}  # "MLB:12345" -> {"side": "away", "at": 時間}：最近一次值得插隊的得分
+        self.final_at: dict[str, float] = {}  # "MLB:12345" -> 看到它變成終場的時間
 
     def today(self):
         return datetime.now(self.cfg.tz).date()
@@ -63,8 +66,28 @@ class Aggregator:
         tomorrow = self.showing_tomorrow()
         out = [g for s in self.states for g in (s.tomorrow if tomorrow else s.games)]
         # 固定用開打時間排序，不因比賽狀態改變而重排，這樣輪播一圈每一場都一定會輪到
-        out.sort(key=lambda g: (g.start, g.league, g.id))
+        # 主隊（favorites）的比賽排最前面
+        out.sort(key=lambda g: (not self.is_favorite(g), g.start, g.league, g.id))
         return out
+
+    def is_favorite(self, g: Game) -> bool:
+        return g.race is None and any(self.cfg.favorite(t.code, t.name, t.full) for t in (g.away, g.home))
+
+    def _track(self, old: list[Game], new: list[Game]):
+        """和上一次的資料比較：記下得分（插隊、標黃用）和剛變成終場的時間，寫進每場的 extra。"""
+        prev = {g.id: g for g in old}
+        now = time.time()
+        for g in new:
+            key, before = f"{g.league}:{g.id}", prev.get(g.id)
+            side = scoring_event(before, g)
+            if side:
+                self.events[key] = {"side": side, "at": now}
+            if g.state == "final" and before is not None and before.state != "final":
+                self.final_at[key] = now
+            if key in self.events:
+                g.extra["scored"] = self.events[key]
+            if key in self.final_at:
+                g.extra["final_at"] = self.final_at[key]
 
     def _interval(self, lg, games: list[Game]) -> float:
         p = self.cfg.raw["poll"]
@@ -88,7 +111,9 @@ class Aggregator:
         lg = st.league
         try:
             games = await lg.fetch(client, self.cfg, day or self.today())
-            st.games = self._filter(lg.key, games)
+            games = self._filter(lg.key, games)
+            self._track(st.games, games)
+            st.games = games
             st.last_ok, st.error = time.time(), ""
             st.next_due = time.time() + self._interval(lg, st.games)
             log.info("%s：%d 場（下次 %ds 後更新）", lg.name, len(st.games), st.next_due - time.time())
@@ -117,6 +142,8 @@ class Aggregator:
             while True:
                 if self.today() != day:  # 過午夜：換日，全部重抓
                     day = self.today()
+                    self.events.clear()
+                    self.final_at.clear()
                     for s in self.states:
                         s.games, s.next_due = [], 0
                         s.tomorrow, s.tomorrow_due = [], 0

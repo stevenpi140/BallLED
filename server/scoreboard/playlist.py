@@ -13,7 +13,7 @@ def build(r: Renderer, cfg: Config, games: list[Game], now: datetime, note: str 
           tomorrow: bool = False, full: bool = False) -> list[Page]:
     """tomorrow=True：今天的比賽都結束了，games 是明天的賽程（標題顯示「明日」）。
 
-    有比賽進行中時：總覽頁（賽程表）照常，單場頁只輪播已開打的比賽；
+    有比賽進行中時：總覽頁（賽程表）照常，單場頁只輪播進行中、和剛結束 10 分鐘內的比賽；
     F1 賽段進行中時：只固定顯示 F1（時鐘插播由 server 另外處理，不受影響）。
     full=True：不套用上面兩條規則，每一場都出一頁（輸出預覽圖用）。
     """
@@ -41,7 +41,7 @@ def build(r: Renderer, cfg: Config, games: list[Game], now: datetime, note: str 
         pages.append(Page("overview", hold, r.overview(chunk, now, i + 1, len(chunks), tomorrow), live,
                           id=f"ov:{i}"))
         for g in chunk:
-            if not only_started or g.state in ("live", "final"):
+            if not only_started or g.state == "live" or just_final(g, now):
                 pages.append(_game_page(r, g, now, hold, live_hold, tomorrow))
     return pages
 
@@ -49,6 +49,14 @@ def build(r: Renderer, cfg: Config, games: list[Game], now: datetime, note: str 
 def _game_page(r: Renderer, g: Game, now: datetime, hold: int, live_hold: int, tomorrow: bool = False) -> Page:
     live = g.state == "live"
     return Page("game", live_hold if live else hold, r.game(g, now, tomorrow), live, id=page_id(g))
+
+
+JUST_FINAL_SECONDS = 600  # 剛結束的比賽在別場還在比的時候，再輪播單場頁 10 分鐘
+
+
+def just_final(g: Game, now: datetime) -> bool:
+    t = g.extra.get("final_at")
+    return g.state == "final" and t is not None and now.timestamp() - t < JUST_FINAL_SECONDS
 
 
 def page_id(g: Game) -> str:

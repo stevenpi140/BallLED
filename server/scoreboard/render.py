@@ -14,6 +14,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
+from .events import HIGHLIGHT_SECONDS
 from .models import LEAGUE_COLORS, Game
 
 WHITE = (255, 255, 255)
@@ -229,9 +230,10 @@ class Renderer:
             left, sep, right = _split_mid(mid)
             if layout and not sep:
                 sx -= self.tw(mid, self.small) // 2  # 「延賽」這種沒有分隔符號的，以中心對齊
-            self.text(d, (sx, y), left, self.small, mid_color, anchor_right=True)
+            hot = _scored_side(g, now) if sep == "-" else None  # 剛得分的那一邊標黃
+            self.text(d, (sx, y), left, self.small, YELLOW if hot == "away" else mid_color, anchor_right=True)
             sw = self.text(d, (sx, y), sep, self.small, mid_color) if sep else 0
-            self.text(d, (sx + sw, y), right, self.small, mid_color)
+            self.text(d, (sx + sw, y), right, self.small, YELLOW if hot == "home" else mid_color)
             if show:
                 self.text(d, (self.w, y), st, self.small, GREEN if g.state == "live" else DIM, anchor_right=True)
         return img
@@ -253,10 +255,11 @@ class Renderer:
             self.text(d, (self.w - 1, 0), _short_venue(g.venue, self.w - x - 8, self), self.small, DIM, anchor_right=True)
 
         win_a, win_h = _winner(g)
-        for row, (t, win, lose, batting) in enumerate(
+        hot = _scored_side(g, now)
+        for row, (t, win, lose, batting, side) in enumerate(
             [
-                (g.away, win_a, win_h, g.state == "live" and g.is_baseball and g.top is True),
-                (g.home, win_h, win_a, g.state == "live" and g.is_baseball and g.top is False),
+                (g.away, win_a, win_h, g.state == "live" and g.is_baseball and g.top is True, "away"),
+                (g.home, win_h, win_a, g.state == "live" and g.is_baseball and g.top is False, "home"),
             ]
         ):
             y = 14 + row * 17
@@ -268,9 +271,13 @@ class Renderer:
                     self.text(d, (self.w - 1, y + 2), t.pitcher, self.small, YELLOW, max_w=56, anchor_right=True)
             elif t.score is not None:
                 score_color = DIM if lose else WHITE
+                if hot == side:  # 剛得分：比分標黃、加外框
+                    score_color = YELLOW
+                    sw_ = len(str(t.score)) * 12 - 2
+                    d.rectangle([self.w - 2 - sw_ - 2, y - 1, self.w - 1, y + 15], outline=YELLOW)
                 w = self.digits(d, self.w - 2, y + 1, str(t.score), 2, score_color, right=True)
                 if batting:  # 進攻方：比分左邊一個小三角形
-                    bx = self.w - 2 - w - 6
+                    bx = self.w - 2 - w - 6 - (2 if hot == side else 0)  # 有外框時讓開一點
                     d.polygon([(bx, y + 4), (bx, y + 10), (bx + 3, y + 7)], fill=YELLOW)
                 if g.is_baseball and t.hits is not None:
                     # 安打 H、失誤 E：疊成兩行小字，固定放在兩位數比分和三角形的左邊，上下兩隊才會對齊
@@ -404,6 +411,14 @@ class Renderer:
                     c = (28, 28, 28)
                 d.ellipse([x * pitch + 1, y * pitch + 1, x * pitch + pitch - 2, y * pitch + pitch - 2], fill=c)
         return out
+
+
+def _scored_side(g: Game, now: datetime) -> str | None:
+    """剛得分（15 秒內）的那一隊："away" / "home"；沒有就是 None。"""
+    ev = g.extra.get("scored")
+    if g.state != "live" or not ev or now.timestamp() - ev["at"] >= HIGHLIGHT_SECONDS:
+        return None
+    return ev["side"] if ev["side"] in ("away", "home") else None
 
 
 def _winner(g: Game) -> tuple[bool, bool]:

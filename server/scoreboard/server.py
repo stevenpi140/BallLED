@@ -24,7 +24,7 @@ from io import BytesIO
 from fastapi import FastAPI, Query, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse
 
-from . import playlist
+from . import events, playlist
 from .aggregator import Aggregator, make_client
 from .chime import Chime
 from .config import Config
@@ -64,6 +64,8 @@ app = FastAPI(title="Scoreboard", lifespan=lifespan)
 _cache: dict = {"key": None, "pages": None}
 _where: dict[str, list[str]] = {}  # 每個頁面編號最後一次出現時的整份頁面清單：那頁消失時，從它原本的位置接下去
 _resume: dict[str, str] = {}  # 看板 IP -> 時鐘插播開始前最後顯示的頁：插播結束後從那裡接下去
+_jump_back: dict[str, tuple[str, str]] = {}  # 看板 IP -> (插隊的頁, 插隊前顯示的頁)：插隊那頁播完回到原本的位置
+_jumped: dict[tuple[str, str], float] = {}  # (看板 IP, 頁面編號) -> 上次插隊（或已經看過）的得分時間
 TRANSIENT = ("clock", "idle")
 
 
@@ -73,7 +75,8 @@ def _pages():
     # 看板每 2 秒就會來抓一次：比賽資料沒變、又在同一分鐘內（開打倒數以分鐘為單位），就沿用上次畫好的頁面
     tomorrow = agg.showing_tomorrow()  # 今天的比賽都結束了：輪播明天的預告
     clock = playlist.clock_break_ms(cfg, now) > 0  # 每 10 分鐘的時鐘插播
-    key = (now.strftime("%Y-%m-%d %H:%M"), tomorrow, clock, repr(games))
+    hl = tuple(g.id for g in games if (g.extra.get("scored") or {}).get("at", 0) > now.timestamp() - events.HIGHLIGHT_SECONDS)
+    key = (now.strftime("%Y-%m-%d %H:%M"), tomorrow, clock, repr(games), hl)  # hl：得分標黃的時間到了要重畫
     if _cache["key"] != key:
         note = ""
         if not games and agg.states and all(s.error and not s.last_ok for s in agg.states):
@@ -100,7 +103,32 @@ def _hold_ms(p, now) -> int:
     return p.hold_ms
 
 
-def _pick(pages, ip: str, id: str | None, after: str | None, page: int) -> int:
+def _jump(pages, games, ip: str, after: str, natural: int) -> int | None:
+    """有比賽剛得分：換頁時插隊跳過去。同一場 60 秒內最多一次，同一次得分只跳一次。"""
+    ids = [p.id for p in pages]
+    now = time.time()
+    best = None
+    for g in games:
+        ev = g.extra.get("scored")
+        pid = playlist.page_id(g)
+        if not ev or now - ev["at"] > events.INTERRUPT_WINDOW or pid not in ids:
+            continue
+        last = _jumped.get((ip, pid), 0)
+        if pid == after or ids.index(pid) == natural:
+            _jumped[(ip, pid)] = max(last, ev["at"])  # 本來就在看 / 本來就要輪到：不用插隊
+            continue
+        if ev["at"] <= last or now - last < events.INTERRUPT_COOLDOWN:
+            continue
+        if best is None or ev["at"] > best[1]:
+            best = (pid, ev["at"])
+    if best is None:
+        return None
+    _jumped[(ip, best[0])] = now
+    _jump_back[ip] = (best[0], after)
+    return ids.index(best[0])
+
+
+def _pick(pages, ip: str, id: str | None, after: str | None, page: int, games=()) -> int:
     """決定這次要給哪一頁。
 
     id：重抓同一頁（那頁不見了，就給它原本位置的下一頁）；after：給這頁的下一頁；兩個都沒有：舊韌體的頁碼。
@@ -118,8 +146,17 @@ def _pick(pages, ip: str, id: str | None, after: str | None, page: int) -> int:
         return 0
     if after in TRANSIENT and ip in _resume:
         after = _resume.pop(ip)
+    back = _jump_back.get(ip)
+    if back and back[0] == after:  # 插隊的頁播完了：回到插隊前的位置
+        del _jump_back[ip]
+        after = back[1]
     if after in ids:
-        return (ids.index(after) + 1) % len(ids)
+        natural = (ids.index(after) + 1) % len(ids)
+        if id is None:  # 換頁時才插隊（重抓同一頁不插隊）
+            j = _jump(pages, games, ip, after, natural)
+            if j is not None:
+                return j
+        return natural
     snap = _where.get(after)
     if snap:
         k = snap.index(after)
@@ -142,7 +179,7 @@ def frame(request: Request, page: int = Query(0, ge=0), id: str | None = None, a
           v: str = ""):
     now, games, pages = _pages()
     ip = request.client.host if request.client else ""
-    idx = _pick(pages, ip, id, after, page)
+    idx = _pick(pages, ip, id, after, page, games)
     p = pages[idx]
     _board.update(last_seen=time.time(), ip=ip, page=idx, page_id=p.id)
     body = _body(p, now)
