@@ -170,7 +170,12 @@ sudo systemctl enable --now scoreboard
 ### 2. 韌體（ESP32）
 
 1. 安裝 [VS Code + PlatformIO](https://platformio.org/install/ide?install=vscode)。
-2. 打開 `firmware/` 資料夾。面板尺寸不同的話，先改 `include/config.h`。順便把 `platformio.ini` 裡 `[ota]` 的 `password` 改成你自己的無線更新密碼。
+2. 打開 `firmware/` 資料夾。面板尺寸不同的話，先改 `include/config.h`。順便在 `firmware/` 建一個 `ota_secrets.ini`，寫上自己的無線更新密碼（這個檔案不會上傳到 git）：
+
+   ```ini
+   [ota]
+   password = 你的密碼
+   ```
 3. 用 USB-C 接上驅動板燒錄：
    - 微雪 ESP32-S3-RGB-Matrix：`pio run -e waveshare_s3 -t upload`（按住 BOOT 再插 USB-C，放開後上傳，完成後按 RESET）
    - Trinity：`-e trinity`；一般 ESP32：`-e esp32dev`；MatrixPortal S3：`-e matrixportal_s3`
@@ -188,7 +193,7 @@ pio run -e waveshare_s3_ota -t upload    # 其他板子：trinity_ota / esp32dev
 - 電腦和看板要在同一個 WiFi 網路。
 - 更新時面板會顯示 `OTA UPDATE` 和進度條，完成後自動重新開機。
 - 預設用 `scoreboard.local` 找到看板。Windows 有時候找不到，這時把 `platformio.ini` 的 `[ota] host` 改成看板開機時顯示的 IP（`WiFi OK` 下面那行）。建議在路由器設定裡幫看板固定一個 IP。
-- 面板顯示 `OTA FAIL wrong password`：表示 `platformio.ini` 的密碼和看板上的不一樣。改密碼之後，要先用 USB 燒錄一次，新密碼才會生效。
+- 面板顯示 `OTA FAIL wrong password`：表示 `ota_secrets.ini`（沒有這個檔案時是 `platformio.ini` 的預設值）的密碼和看板上的不一樣。改密碼之後，要先用 USB 燒錄一次，新密碼才會生效。
 - 分割表（Flash 的空間配置）只能用 USB 改。我已經幫 OTA 預留好兩份韌體的空間，第一次 USB 燒錄時就會寫進去。
 - 版面、球隊、資料來源都在伺服器端處理，改這些**完全不用更新韌體**。只有改到 `firmware/` 裡的程式才需要 OTA。
 

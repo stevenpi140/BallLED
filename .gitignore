@@ -15,3 +15,7 @@ server/chime.*
 server/fonts/*.ttc
 server/fonts/*.otf
 server/fonts/*.ttf
+
+# 自己的 OTA 密碼（見 firmware/platformio.ini）
+firmware/ota_secrets.ini
+server/*.log
