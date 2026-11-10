@@ -6,4 +6,6 @@ pyyaml>=6.0
 beautifulsoup4>=4.12
 tzdata>=2024.1
 websockets>=14,<16
+ruamel.yaml>=0.18   # 遙控頁改設定：寫回 config.yaml 時保留註解
+zeroconf>=0.132     # 在區網用 mDNS 廣播伺服器位置，看板自動找到伺服器
 pytest>=8.0

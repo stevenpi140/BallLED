@@ -37,6 +37,9 @@ log = logging.getLogger("scoreboard")
 BASE = "https://www.cpbl.com.tw"
 # A 一軍例行賽、E 季後挑戰賽、C 台灣大賽（總冠軍賽）、G 熱身賽
 KINDS = {"A": "", "E": "季後挑戰賽", "C": "台灣大賽", "G": "熱身賽"}
+# 只幫台灣大賽（七戰四勝）算系列戰：季後挑戰賽的上位球隊有一勝優勢，光看賽程算不出正確的戰績
+SERIES_KIND = "C"
+SERIES_WINS = 4
 SCHEDULE_TTL = 600  # 整月賽程 10 分鐘重抓一次；比賽中的狀態和比分改由 /box/getlive 更新
 TOKEN_RE = re.compile(r"RequestVerificationToken['\"]?\s*[:=]\s*['\"]([^'\"]{20,})['\"]")
 INPUT_TOKEN_RE = re.compile(r'name="__RequestVerificationToken"[^>]*value="([^"]+)"')
@@ -134,31 +137,44 @@ class CPBL:
             raise RuntimeError(f"CPBL：{path} 回傳 Success=false")
         return out
 
+    async def _month(self, client: httpx.AsyncClient, year: int, month: int, kind: str) -> list[dict]:
+        """某個月、某種賽事的整月賽程（10 分鐘內沿用上次抓的）。"""
+        key = (year, month, kind)
+        at, rows = self._schedule.get(key, (0.0, []))
+        if time.time() - at >= SCHEDULE_TTL:
+            data = await self._post(
+                client,
+                "/schedule/getgamedatas",
+                {"calendar": f"{year}/{month:02d}/01", "location": "", "kindCode": kind,
+                 "year": str(year), "teamNo": ""},
+                "/schedule",
+            )
+            rows = decode_list(data)
+            self._schedule[key] = (time.time(), rows)
+        return rows
+
     async def fetch_raw(self, client: httpx.AsyncClient, day: date) -> dict[str, list[dict]]:
         out: dict[str, list[dict]] = {}
         errors = []
         for kind in KINDS:
-            key = (day.year, day.month, kind)
-            at, rows = self._schedule.get(key, (0.0, []))
-            if time.time() - at >= SCHEDULE_TTL:
-                try:
-                    data = await self._post(
-                        client,
-                        "/schedule/getgamedatas",
-                        {"calendar": f"{day.year}/{day.month:02d}/01", "location": "", "kindCode": kind,
-                         "year": str(day.year), "teamNo": ""},
-                        "/schedule",
-                    )
-                except Exception as e:  # 單一賽事類別失敗時，先沿用上次的資料
-                    errors.append(f"{kind}: {type(e).__name__}: {e}")
-                    out[kind] = rows
-                    continue
-                rows = decode_list(data)
-                self._schedule[key] = (time.time(), rows)
-            out[kind] = rows
+            try:
+                out[kind] = await self._month(client, day.year, day.month, kind)
+            except Exception as e:  # 單一賽事類別失敗時，先沿用上次的資料
+                errors.append(f"{kind}: {type(e).__name__}: {e}")
+                out[kind] = self._schedule.get((day.year, day.month, kind), (0.0, []))[1]
         if len(errors) == len(KINDS):
             raise RuntimeError("賽程都抓不到（" + "；".join(errors) + "）")
         return out
+
+    async def _series_rows(self, client: httpx.AsyncClient, day: date, rows: list[dict]) -> list[dict]:
+        """台灣大賽常常跨月（10 月底打到 11 月）：這個月有台灣大賽時，連上個月的一起拿來算系列戰。"""
+        if day.month == 1 or not rows:
+            return rows
+        try:
+            return await self._month(client, day.year, day.month - 1, SERIES_KIND) + rows
+        except Exception as e:
+            log.info("中職上個月的台灣大賽賽程抓不到：%s", e)
+            return rows
 
     async def fetch_official(self, client: httpx.AsyncClient, cfg: Config, day: date) -> list[Game]:
         raw = await self.fetch_raw(client, day)
@@ -179,6 +195,11 @@ class CPBL:
             apply_live(g, data)
             if g.state == "final":
                 self._finished[g.id] = data
+        in_series = [g for g in games if g.extra.get("kind") == SERIES_KIND]
+        if in_series:
+            rows = await self._series_rows(client, day, raw.get(SERIES_KIND) or [])
+            for g in in_series:
+                apply_series(g, rows, cfg, now)
         return games
 
     async def _box(self, client: httpx.AsyncClient, g: Game) -> dict:
@@ -336,6 +357,7 @@ def apply_live(g: Game, data: dict):
         last = max(board, key=lambda b: (to_int(b.get("InningSeq")) or 0, to_int(b.get("VisitingHomeType")) or 0))
         g.inning = to_int(last.get("InningSeq"))
         g.top = to_int(last.get("VisitingHomeType")) == 1
+        g.innings = board_innings(board)
     if detail:
         a = to_int(pick(detail, "VisitingTotalScore", "VisitingScore"))
         h = to_int(pick(detail, "HomeTotalScore", "HomeScore"))
@@ -362,3 +384,47 @@ def apply_live(g: Game, data: dict):
         g.balls = g.strikes = 0
         g.pitcher_now = g.batter = ""
     g.inning, g.top, g.outs, g.bases = inning, top, outs, bases  # type: ignore[assignment]
+
+
+def board_innings(board: list[dict]) -> list[tuple[int | None, int | None]]:
+    """比分板（每個半局一列）→ 逐局得分 [(客, 主), ...]，還沒打（或不用打）的半局是 None。"""
+    runs: dict[tuple[int, int], int] = {}
+    for b in board:
+        inning, side = to_int(b.get("InningSeq")), to_int(b.get("VisitingHomeType"))
+        if inning and side in (1, 2):
+            runs[(inning, side)] = runs.get((inning, side), 0) + (to_int(b.get("ScoreCnt")) or 0)
+    n = max((i for i, _ in runs), default=0)
+    return [(runs.get((i, 1)), runs.get((i, 2))) for i in range(1, n + 1)]
+
+
+def apply_series(g: Game, rows: list[dict], cfg: Config, now: datetime):
+    """用同一個系列戰前面幾場的比分，算出兩隊目前的勝場（這場打完就算進去）。"""
+    sno = to_int(g.extra.get("sno"))
+    if sno is None:
+        return
+    wins = {g.away.code: 0, g.home.code: 0}
+    seen = set()
+    for row in rows:
+        s = to_int(pick(row, "GameSno", "GameNo", "Sno"))
+        if s is None or s >= sno or s in seen:
+            continue
+        a = to_int(pick(row, "VisitingScore", "VisitingTotalScore", "AwayScore"))
+        h = to_int(pick(row, "HomeScore", "HomeTotalScore"))
+        if a is None or h is None or a == h:
+            continue
+        try:
+            start = parse_iso(str(pick(row, "PreExeDate", "GameDateTimeS", "GameDateTime", "GameDate")), cfg.tz)
+        except ValueError:
+            continue
+        if schedule_state(row, True, start, now) != "final":
+            continue
+        seen.add(s)
+        full = pick(row, "VisitingTeamName", "VisitingName", "AwayTeamName") if a > h else pick(row, "HomeTeamName", "HomeName")
+        code = match_tw_team(CPBL_TEAMS, str(full or ""), cfg.aliases)[0]
+        if code in wins:
+            wins[code] += 1
+    a_w, h_w = wins[g.away.code], wins[g.home.code]
+    if g.state == "final" and g.away.score is not None and g.home.score is not None and g.away.score != g.home.score:
+        a_w, h_w = (a_w + 1, h_w) if g.away.score > g.home.score else (a_w, h_w + 1)
+    g.series = (a_w, h_w)
+    g.series_over = max(a_w, h_w) >= SERIES_WINS

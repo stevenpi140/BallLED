@@ -64,6 +64,21 @@ DIGITS = {
     " ": ["00000"] * 7,
 }
 
+# 4x7 窄數字（逐局比分用：每局只有 7px 寬，12px 字型的數字會黏在一起）
+NARROW = {
+    "0": [".##.", "#..#", "#..#", "#..#", "#..#", "#..#", ".##."],
+    "1": [".#..", "##..", ".#..", ".#..", ".#..", ".#..", "###."],
+    "2": [".##.", "#..#", "...#", "..#.", ".#..", "#...", "####"],
+    "3": ["###.", "...#", "...#", ".##.", "...#", "...#", "###."],
+    "4": ["..#.", ".##.", "#.#.", "#.#.", "####", "..#.", "..#."],
+    "5": ["####", "#...", "###.", "...#", "...#", "#..#", ".##."],
+    "6": [".##.", "#...", "#...", "###.", "#..#", "#..#", ".##."],
+    "7": ["####", "...#", "..#.", "..#.", ".#..", ".#..", ".#.."],
+    "8": [".##.", "#..#", "#..#", ".##.", "#..#", "#..#", ".##."],
+    "9": [".##.", "#..#", "#..#", ".###", "...#", "...#", ".##."],
+    "X": ["#..#", "#..#", ".##.", ".##.", ".##.", "#..#", "#..#"],
+}
+
 # 3x5 迷你點陣字（安打 H、失誤 E 的小字用）
 MINI = {
     "0": ["111", "101", "101", "101", "111"],
@@ -81,6 +96,8 @@ MINI = {
     "B": ["110", "101", "110", "101", "110"],
     "S": ["011", "100", "010", "001", "110"],
     "O": ["010", "101", "101", "101", "010"],
+    "R": ["110", "101", "110", "101", "101"],
+    "T": ["111", "010", "010", "010", "010"],
 }
 
 
@@ -278,7 +295,9 @@ class Renderer:
         x = 1 + self.text(d, (1, 0), g.league, self.small, lc)
         if g.label:
             x += 4 + self.text(d, (x + 4, 0), g.label, self.small, YELLOW)
-        if g.venue and not hoops_pre and x + 8 < self.w:
+        if g.series and self._series_mark(d, g, x + 6):
+            pass  # 季後賽：右上角放系列戰比數，取代場地
+        elif g.venue and not hoops_pre and x + 8 < self.w:
             self.text(d, (self.w - 1, 0), _short_venue(g.venue, self.w - x - 8, self), self.small, DIM, anchor_right=True)
         if stale:
             d.rectangle([self.w - 2, 0, self.w - 1, 1], fill=RED)  # 資料太久沒更新
@@ -386,11 +405,136 @@ class Renderer:
             parts = [(f"Q{n}" if n <= 4 else ("OT" if n == 5 else f"{n - 4}OT"), f"{a}-{h}")]
             status = "終場"  # 延長幾次已經寫在後面的節次裡
         x = 1 + self.text(d, (1, y), status, self.small, DIM) + 6
+        result = g.series_result()  # 系列戰分出勝負：「道奇奪冠」
+        if result and x + self.tw(result, self.small) <= self.w:
+            x += self.text(d, (x, y), result, self.small, YELLOW) + 6
         for label, value in parts:
             if x + self.tw(label, self.small) + 4 + self.tw(value, self.small) > self.w:
                 break
             x += self.text(d, (x, y), label, self.small, DIM) + 4
             x += self.text(d, (x, y), value, self.small, LIGHT) + 6
+
+    def _series_mark(self, d, g: Game, min_x: int) -> bool:
+        """右上角的系列戰比數「系列 3-2」：客隊勝場用客隊顏色、主隊用主隊顏色（和比分一樣客左主右）。放不下回傳 False。"""
+        a, h = (str(n) for n in g.series)  # type: ignore[union-attr]
+        f = self.small
+        for prefix in ("系列", ""):
+            w = (self.tw(prefix, f) + 2 if prefix else 0) + self.tw(a, f) + self.tw("-", f) + self.ink_w(h, f)
+            x = self.w - 1 - w
+            if x < min_x:
+                continue
+            if prefix:
+                x += self.text(d, (x, 0), prefix, f, DIM) + 2
+            x += self.text(d, (x, 0), a, f, g.away.color)
+            x += self.text(d, (x, 0), "-", f, DIM)
+            self.text(d, (x, 0), h, f, g.home.color)
+            return True
+        return False
+
+    # ---------- 終場摘要 ----------
+    def has_summary(self, g: Game) -> bool:
+        return g.state == "final" and g.race is None and bool(g.innings if g.is_baseball else g.periods)
+
+    def summary(self, g: Game) -> Image.Image:
+        """終場摘要頁：棒球是逐局比分（最多顯示最後 9 局）＋ R H E，籃球是各節比分＋得分王。"""
+        img, d = self._canvas()
+        x = 1 + self.text(d, (1, 0), g.league, self.small, LEAGUE_COLORS.get(g.league, WHITE))
+        if g.label:
+            x += 4 + self.text(d, (x + 4, 0), g.label, self.small, YELLOW)
+        status = g.status_text()
+        if x + 6 + self.tw(status, self.small) <= self.w:
+            self.text(d, (self.w - 1, 0), status, self.small, DIM, anchor_right=True)
+        if g.is_baseball:
+            self._line_score(d, g)
+            self._final_row(d, g, 51)
+        else:
+            self._period_score(d, g)
+            self._leaders_row(d, g, 51)
+        return img
+
+    def _team_cells(self, d, g: Game, y0: int, name_w: int = 24):
+        """摘要頁左邊兩列隊名（輸的那隊變暗），回傳 [(TeamLine, y, 這隊贏了嗎)]。"""
+        win_a, win_h = _winner(g)
+        out = []
+        for row, (t, win, lose) in enumerate(((g.away, win_a, win_h), (g.home, win_h, win_a))):
+            y = y0 + row * 13
+            d.rectangle([0, y + 2, 1, y + 11], fill=t.color)
+            self.text(d, (3, y), t.name, self.small, DIM if lose else t.color, max_w=name_w)
+            out.append((t, y, win))
+        return out
+
+    def _cell(self, d, cx: int, y: int, s: str, fill):
+        """以 cx 為中心畫一格數字（12px 字型）。"""
+        self.text(d, (cx - self.tw(s, self.small) // 2, y), s, self.small, fill)
+
+    def _inning_cell(self, d, cx: int, y: int, s: str, fill):
+        """逐局比分的一格：一位數用 4x7 窄數字，兩位數改用 3x5 迷你字才塞得進 7px。"""
+        if len(s) == 1 and s in NARROW:
+            for ry, row in enumerate(NARROW[s]):
+                for rx, bit in enumerate(row):
+                    if bit == "#":
+                        d.point((cx - 2 + rx, y + 3 + ry), fill=fill)
+        else:
+            self.mini(d, cx - (len(s) * 4 - 1) // 2, y + 4, s, fill)
+
+    def _line_score(self, d, g: Game):
+        x0, cw = 28, 7  # 逐局欄：從 x=28 開始，每局 7px
+        rx = x0 + 9 * cw + 1  # R H E 三欄，每欄 12px
+        start = max(0, len(g.innings) - 9)
+        shown = g.innings[start:]
+        last = len(g.innings) - 1
+        for i in range(len(shown)):
+            n = str(start + i + 1)
+            self.mini(d, x0 + i * cw + 3 - (len(n) * 4 - 1) // 2, 14, n, DIM)
+        for k, letter in enumerate("RHE"):
+            self.mini(d, rx + k * 12 + 5, 14, letter, DIM)
+        d.line([(rx - 2, 14), (rx - 2, 46)], fill=DARK)
+        for side, (t, y, win) in enumerate(self._team_cells(d, g, 21)):
+            for i, inn in enumerate(shown):
+                runs = inn[side]
+                if runs is None:
+                    # 主隊最後一局不用打：X
+                    if side == 1 and start + i == last and g.state == "final":
+                        self._inning_cell(d, x0 + i * cw + 3, y, "X", DIM)
+                    continue
+                self._inning_cell(d, x0 + i * cw + 3, y, str(runs), LIGHT if runs else DIM)
+            self._cell(d, rx + 6, y, str(t.score if t.score is not None else ""), WHITE if win else LIGHT)
+            for k, n in ((1, t.hits), (2, t.errors)):
+                if n is not None:
+                    self._cell(d, rx + k * 12 + 6, y, str(n), DIM)
+
+    def _period_score(self, d, g: Game):
+        x0, x1 = 28, 100  # 各節欄的範圍，右邊 100～127 放總分
+        periods = g.periods[-6:]  # 延長太多次時只顯示最後 6 節
+        first = len(g.periods) - len(periods)
+        cw = min(18, (x1 - x0) // max(1, len(periods)))
+        for i in range(len(periods)):
+            n = first + i + 1
+            lab = str(n) if n <= 4 else ("OT" if n == 5 else f"{n - 4}OT")
+            self.mini(d, x0 + i * cw + cw // 2 - (len(lab) * 4 - 1) // 2, 14, lab, DIM)
+        d.line([(x1 + 1, 14), (x1 + 1, 46)], fill=DARK)
+        for side, (t, y, win) in enumerate(self._team_cells(d, g, 21)):
+            for i, p in enumerate(periods):
+                self._cell(d, x0 + i * cw + cw // 2, y, str(p[side]), LIGHT)
+            total = str(t.score if t.score is not None else sum(p[side] for p in g.periods))
+            self.text(d, (self.w - 1, y), total, self.small, WHITE if win else DIM, anchor_right=True)
+
+    def _leaders_row(self, d, g: Game, y: int):
+        """籃球摘要頁底列：兩隊得分王「Curry 38」（左客右主）；沒有資料就顯示一般的終場列。"""
+        if len(g.leaders) != 2:
+            self._final_row(d, g, y)
+            return
+        half = (self.w - 6) // 2
+        for (name, pts), t, right in ((g.leaders[0], g.away, False), (g.leaders[1], g.home, True)):
+            num = f" {pts}"
+            room = half - self.tw(num, self.small)
+            while name and self.tw(name, self.small) > room:
+                name = name[:-1]
+            label = name + num
+            if right:
+                self.text(d, (self.w - 1, y), label, self.small, t.color, anchor_right=True)
+            else:
+                self.text(d, (1, y), label, self.small, t.color)
 
     def race(self, g: Game, now: datetime, tomorrow: bool = False) -> Image.Image:
         """F1 單場頁：分站（墨西哥站）、賽段、前三名（名次、車手代碼、車隊）、狀態。"""

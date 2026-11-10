@@ -55,6 +55,19 @@ class Aggregator:
         self._task: asyncio.Task | None = None
         self.events: dict[str, dict] = {}  # "MLB:12345" -> {"side": "away", "at": 時間}：最近一次值得插隊的得分
         self.final_at: dict[str, float] = {}  # "MLB:12345" -> 看到它變成終場的時間
+        self.on_win = None  # 主隊贏球時呼叫 on_win(game, 贏的那隊)：看板跑慶祝動畫
+
+    def reconfigure(self):
+        """設定改了（遙控頁存檔）：聯盟開關照新設定增減，所有聯盟馬上重抓（追蹤球隊可能變了）。"""
+        old = {s.league.key: s for s in self.states}
+        states = []
+        for cls in ALL:
+            if not self.cfg.league(cls.key).get("enabled", True):
+                continue
+            st = old.get(cls.key) or LeagueState(cls())
+            st.next_due = st.tomorrow_due = 0
+            states.append(st)
+        self.states = states
 
     def today(self):
         return datetime.now(self.cfg.tz).date()
@@ -101,10 +114,24 @@ class Aggregator:
                 self.events[key] = {"side": side, "at": now}
             if g.state == "final" and before is not None and before.state != "final":
                 self.final_at[key] = now
+                self._celebrate(g)
             if key in self.events:
                 g.extra["scored"] = self.events[key]
             if key in self.final_at:
                 g.extra["final_at"] = self.final_at[key]
+
+    def _celebrate(self, g: Game):
+        """比賽剛變成終場，而且贏的是主隊（favorites）：通知看板慶祝。"""
+        if self.on_win is None or g.race is not None or g.away.score is None or g.home.score is None:
+            return
+        if g.away.score == g.home.score:
+            return
+        winner = g.away if g.away.score > g.home.score else g.home
+        if self.cfg.favorite(winner.code, winner.name, winner.full):
+            try:
+                self.on_win(g, winner)
+            except Exception as e:  # 慶祝失敗不影響比分更新
+                log.warning("慶祝動畫失敗：%s", e)
 
     def _interval(self, lg, games: list[Game]) -> float:
         p = self.cfg.raw["poll"]

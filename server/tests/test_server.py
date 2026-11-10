@@ -6,6 +6,7 @@ import time
 from fastapi.testclient import TestClient
 
 os.environ["SCOREBOARD_CONFIG"] = "does-not-exist.yaml"  # 用預設設定
+os.environ["SCOREBOARD_MDNS"] = "0"  # 測試時不在區網廣播
 
 from scoreboard import server  # noqa: E402
 from scoreboard.demo import demo_games  # noqa: E402

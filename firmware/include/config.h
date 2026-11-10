@@ -20,8 +20,11 @@
 #define PANEL_CLKPHASE false
 
 // ===== 伺服器 =====
-// 第一次開機會進入 WiFi 設定頁，可以在那裡改；這裡只是預設值
-#define DEFAULT_SERVER_URL "http://192.168.1.100:8080"
+// 留空 = 開機後在區網用 mDNS 自動尋找伺服器（伺服器會廣播 _ballled._tcp）。
+// 也可以在第一次開機的 WiFi 設定頁手動填網址（例：http://192.168.1.100:8080）
+#define DEFAULT_SERVER_URL ""
+// 連不到伺服器時，每隔多久重新在區網找一次（伺服器換了 IP 也能自己接回去）
+#define DISCOVER_INTERVAL_MS 30000
 
 // 連續失敗幾次才顯示錯誤畫面（避免偶發斷線就閃錯誤）
 #define FAILS_BEFORE_ERROR 3

@@ -8,24 +8,29 @@
   X-Brightness      建議亮度 0-255
   X-Refresh-Ms      這頁有進行中的比賽時，停留期間每隔多久重抓一次（0 = 不用重抓）
   X-Chime-*         整點報時：距離下一次報時的毫秒數、報時編號、音檔版本、音量（見 chime.py）
-  X-Marquee-*       整點跑馬燈：距離下一次跑馬燈的毫秒數、編號（見 marquee.py）
+  X-Marquee-*       整點跑馬燈 / 主隊贏球慶祝：距離下一次跑的毫秒數、編號（見 marquee.py）
+
+遙控頁按「勿擾」時，看板拿到的是一張全黑的畫面（不報時、不跑馬燈），舊韌體也適用。
+伺服器啟動後會在區網用 mDNS 廣播 _ballled._tcp，看板沒設定伺服器網址時會自己找過來。
 """
 
 from __future__ import annotations
 
 import logging
 import os
+import socket
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 import time
 import zlib
 from pathlib import Path
 from io import BytesIO
 
-from fastapi import FastAPI, Query, Request, Response
+from fastapi import Body, FastAPI, Query, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse
+from PIL import ImageDraw
 
-from . import events, playlist
+from . import events, playlist, settings
 from .aggregator import Aggregator, make_client
 from .chime import Chime
 from .config import Config
@@ -51,12 +56,56 @@ agg = Aggregator(cfg)
 chime = Chime(cfg)
 renderer = Renderer(cfg.display["width"], cfg.display["height"], cfg.display.get("fonts"))
 marquee = Marquee(cfg, chime, renderer)
+agg.on_win = marquee.celebrate  # 主隊贏球：看板跑慶祝動畫
+log = logging.getLogger("scoreboard")
+MDNS_TYPE = "_ballled._tcp.local."
+
+
+def _lan_ip() -> str:
+    """這台電腦在區網的 IP（走預設路由的那張網卡；UDP connect 不會真的送出封包）。"""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sk:
+        try:
+            sk.connect(("192.168.0.1", 9))
+            return sk.getsockname()[0]
+        except OSError:
+            return "127.0.0.1"
+
+
+async def _mdns_start():
+    """在區網廣播「BallLED 伺服器在這裡」，看板不用手動輸入伺服器網址。沒裝 zeroconf 就略過。"""
+    port = int(os.environ.get("SCOREBOARD_PORT", "8080"))
+    try:
+        from zeroconf import ServiceInfo
+        from zeroconf.asyncio import AsyncZeroconf
+    except ImportError:
+        log.info("沒有安裝 zeroconf，看板要手動輸入伺服器網址（pip install zeroconf）")
+        return None
+    ip = _lan_ip()
+    # 名稱不用電腦的主機名稱（不把電腦名字廣播出去）；同一個區網有兩台伺服器時 zeroconf 會自動改名
+    info = ServiceInfo(MDNS_TYPE, f"BallLED.{MDNS_TYPE}", addresses=[socket.inet_aton(ip)], port=port,
+                       properties={"path": "/frame"}, server=f"ballled-{ip.replace('.', '-')}.local.")
+    try:
+        zc = AsyncZeroconf()
+        await zc.async_register_service(info, allow_name_change=True)
+    except Exception as e:  # 網路設定特殊（沒有網卡、權限不足…）時不影響伺服器
+        log.warning("mDNS 廣播失敗，看板要手動輸入伺服器網址：%s", e)
+        return None
+    log.info("mDNS：區網廣播 http://%s:%d（%s）", ip, port, MDNS_TYPE)
+    return zc, info
 
 
 @asynccontextmanager
 async def lifespan(_app):
     agg.start()
+    mdns = await _mdns_start() if os.environ.get("SCOREBOARD_MDNS", "1") != "0" else None
     yield
+    if mdns:
+        zc, info = mdns
+        try:
+            await zc.async_unregister_service(info)
+            await zc.async_close()
+        except Exception:
+            pass
 
 
 app = FastAPI(title="Scoreboard", lifespan=lifespan)
@@ -69,7 +118,21 @@ _jump_back: dict[str, tuple[str, str]] = {}  # 看板 IP -> (插隊的頁, 插�
 _jumped: dict[tuple[str, str], float] = {}  # (看板 IP, 頁面編號) -> 上次插隊（或已經看過）的得分時間
 TRANSIENT = ("clock", "idle")
 PIN_HOURS = 3  # 遙控頁「固定這頁」最多固定多久，忘了取消也會自己恢復輪播
-_control: dict = {"pin": None, "pin_until": 0.0, "goto": None}  # 遙控頁的指令：固定某頁、下一次換到某頁
+# 遙控頁的指令：固定某頁、下一次換到某頁、手動亮度（None = 照時段自動）、勿擾到什麼時候
+_control: dict = {"pin": None, "pin_until": 0.0, "goto": None, "bright": None, "dnd_until": 0.0}
+_cfg_ver = [0]  # 遙控頁改了設定就加一：畫好的頁面要重畫（每頁秒數、主隊順序可能變了）
+DND_ID = "dnd"
+_black: dict = {}
+
+
+def _dnd() -> bool:
+    return time.time() < _control["dnd_until"]
+
+
+def _brightness(now: datetime, games) -> int:
+    if _control["bright"] is not None:
+        return int(_control["bright"])
+    return playlist.brightness(cfg, now, _any_live(games))
 
 
 def _pinned() -> str | None:
@@ -85,7 +148,7 @@ def _pages():
     tomorrow = agg.showing_tomorrow()  # 今天的比賽都結束了：輪播明天的預告
     clock = playlist.clock_break_ms(cfg, now, _any_live(games)) > 0 and not _pinned()  # 每 10 分鐘的時鐘插播（固定某頁時不插播）
     hl = tuple(g.id for g in games if (g.extra.get("scored") or {}).get("at", 0) > now.timestamp() - events.HIGHLIGHT_SECONDS)
-    key = (now.strftime("%Y-%m-%d %H:%M"), tomorrow, clock, repr(games), hl)  # hl：得分標黃的時間到了要重畫
+    key = (now.strftime("%Y-%m-%d %H:%M"), tomorrow, clock, repr(games), hl, _cfg_ver[0])  # hl：得分標黃的時間到了要重畫
     if _cache["key"] != key:
         note = ""
         if not games and agg.states and all(s.error and not s.last_ok for s in agg.states):
@@ -199,6 +262,8 @@ def frame(request: Request, page: int = Query(0, ge=0), id: str | None = None, a
           v: str = ""):
     now, games, pages = _pages()
     ip = request.client.host if request.client else ""
+    if _dnd():
+        return _dnd_frame(ip, id, v)
     idx = _pick(pages, ip, id, after, page, games)
     p = pages[idx]
     _board.update(last_seen=time.time(), ip=ip, page=idx, page_id=p.id)
@@ -216,7 +281,7 @@ def frame(request: Request, page: int = Query(0, ge=0), id: str | None = None, a
         "X-Page-Id": p.id,
         "X-Frame-Ver": ver,
         "X-Hold-Ms": str(_hold_ms(p, now)),
-        "X-Brightness": str(playlist.brightness(cfg, now, any(g.state == "live" for g in games))),
+        "X-Brightness": str(_brightness(now, games)),
         "X-Refresh-Ms": str(refresh),
         "Cache-Control": "no-store",
         **chime.headers(now),
@@ -225,6 +290,19 @@ def frame(request: Request, page: int = Query(0, ge=0), id: str | None = None, a
     if id is not None and id == p.id and v == ver:
         return Response(status_code=304, headers=headers)
     return Response(content=body, media_type="application/octet-stream", headers=headers)
+
+
+def _dnd_frame(ip: str, id: str | None, v: str) -> Response:
+    """勿擾中：全黑畫面、不報時不跑馬燈；看板每 2 秒回來問一次，取消勿擾後馬上恢復。"""
+    if "body" not in _black:
+        _black["body"] = bytes(cfg.display["width"] * cfg.display["height"] * 2)
+        _black["ver"] = format(zlib.crc32(_black["body"]), "08x")
+    _board.update(last_seen=time.time(), ip=ip, page=0, page_id=DND_ID)
+    headers = {"X-Page": "0", "X-Pages": "1", "X-Page-Id": DND_ID, "X-Frame-Ver": _black["ver"],
+               "X-Hold-Ms": "5000", "X-Brightness": "1", "X-Refresh-Ms": "2000", "Cache-Control": "no-store"}
+    if id == DND_ID and v == _black["ver"]:
+        return Response(status_code=304, headers=headers)
+    return Response(content=_black["body"], media_type="application/octet-stream", headers=headers)
 
 
 @app.get("/marquee.bin")
@@ -256,6 +334,23 @@ def preview_marquee(led: bool = True):
     buf = BytesIO()
     img.save(buf, "PNG")
     return Response(buf.getvalue(), media_type="image/png", headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/celebrate/test")
+def celebrate_test():
+    """讓看板下一次來抓畫面時跑一次主隊贏球的慶祝動畫（用今天比賽裡的主隊；找不到就用設定的第一個主隊）。"""
+    from .models import Game, TeamLine
+
+    if not marquee.celebrate_enabled:
+        return JSONResponse({"ok": False, "error": "慶祝動畫還沒打開（設定 → 主隊贏球慶祝）"}, status_code=400)
+    team = next((t for g in agg.games() for t in (g.away, g.home) if cfg.favorite(t.code, t.name, t.full)), None)
+    if team is None:
+        fav = next((str(f) for f in cfg.raw.get("favorites") or []), "主隊")
+        team = TeamLine(fav, fav, fav, (255, 210, 60))
+    g = Game("TEST", "test", datetime.now(cfg.tz), "final", TeamLine(team.code, team.name, team.full, team.color, 5),
+             TeamLine("X", "X", score=3))
+    marquee.celebrate(g, g.away, test=True)
+    return {"ok": True}
 
 
 @app.get("/chime.pcm")
@@ -309,6 +404,16 @@ def _current(pages) -> int:
 @app.get("/preview/current.png")
 def preview_current(led: bool = True):
     _, _, pages = _pages()
+    if _dnd():  # 看板全黑：預覽圖寫個暗暗的「勿擾中」
+        img, d = renderer._canvas()
+        msg = "勿擾中"
+        renderer.text(d, ((renderer.w - renderer.tw(msg, renderer.small)) // 2, renderer.h // 2 - 6), msg,
+                      renderer.small, (70, 70, 70))
+        if led:
+            img = Renderer.led_preview(img)
+        buf = BytesIO()
+        img.save(buf, "PNG")
+        return Response(buf.getvalue(), media_type="image/png", headers={"Cache-Control": "no-store"})
     return preview_png(_current(pages), led)
 
 
@@ -327,6 +432,9 @@ def api_remote():
         "leagues": agg.status(),
         "chime": chime.enabled,
         "marquee": marquee.enabled,
+        "celebrate": marquee.celebrate_enabled,
+        "brightness": {"value": _brightness(datetime.now(cfg.tz), games), "manual": _control["bright"] is not None},
+        "dnd_left": max(0, round(_control["dnd_until"] - time.time())),
     }
 
 
@@ -351,6 +459,57 @@ def api_remote_action(action: str, id: str | None = None):
     else:
         return JSONResponse({"ok": False, "error": f"不認得的指令：{action}"}, status_code=400)
     return {"ok": True, "goto": _control["goto"], "pin": _pinned()}
+
+
+@app.post("/api/brightness")
+def api_brightness(value: int | None = Query(None, ge=1, le=255)):
+    """手動亮度 1-255；不帶 value = 恢復照時段自動調整（白天 / 夜間）。"""
+    _control["bright"] = value
+    return {"ok": True, "manual": value is not None, "value": _brightness(datetime.now(cfg.tz), agg.games())}
+
+
+def _morning(now: datetime) -> datetime:
+    """下一個夜間結束時間（預設 07:00）：勿擾「到明天早上」用。"""
+    h, m = (int(x) for x in str(cfg.raw["brightness"]["night_end"]).split(":"))
+    t = now.replace(hour=h, minute=m, second=0, microsecond=0)
+    return t if t > now else t + timedelta(days=1)
+
+
+@app.post("/api/dnd")
+def api_dnd(minutes: int | None = Query(None, ge=1, le=24 * 60), until: str = ""):
+    """勿擾：看板全黑、不報時、不跑馬燈。minutes=60 關一小時；until=morning 關到明天早上；都不帶 = 取消勿擾。"""
+    now = datetime.now(cfg.tz)
+    if until == "morning":
+        _control["dnd_until"] = _morning(now).timestamp()
+    elif minutes:
+        _control["dnd_until"] = time.time() + minutes * 60
+    else:
+        _control["dnd_until"] = 0.0
+    left = max(0, round(_control["dnd_until"] - time.time()))
+    return {"ok": True, "dnd_left": left,
+            "until": datetime.fromtimestamp(_control["dnd_until"], cfg.tz).strftime("%H:%M") if left else None}
+
+
+@app.get("/api/settings")
+def api_settings():
+    """遙控頁「設定」分頁：目前的設定值與可以選的球隊。"""
+    return {"values": settings.current(cfg), **settings.describe(), "file": cfg.path or "config.yaml"}
+
+
+@app.post("/api/settings")
+def api_settings_save(data: dict = Body(...)):
+    """存檔：檢查格式 → 寫回 config.yaml（保留註解、舊檔備份成 .bak）→ 馬上生效，不用重開伺服器。"""
+    try:
+        changes = settings.validate(data)
+        path = settings.save(cfg, changes)
+    except ValueError as e:
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+    except OSError as e:
+        return JSONResponse({"ok": False, "error": f"寫入設定檔失敗：{e}"}, status_code=500)
+    agg.reconfigure()
+    _cfg_ver[0] += 1
+    log.info("遙控頁更新設定，已寫入 %s", path)
+    return {"ok": True, "values": settings.current(cfg)}
 
 
 @app.get("/api/games")

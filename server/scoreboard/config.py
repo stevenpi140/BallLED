@@ -47,6 +47,13 @@ DEFAULTS = {
         "step_ms": 15,  # 每往左移 1 點停幾毫秒（越小越快）
         "repeat": 2,  # 跑幾遍
     },
+    # 主隊贏球慶祝：favorites 裡的球隊贏球時，看板跑一次隊色大字加煙火（走跑馬燈的機制，不用更新韌體）
+    "celebrate": {
+        "enabled": True,
+        "text": "{team}贏了!! {score}",  # {team} 贏的隊名、{score} 比分（贏的在前）、{league} 聯盟
+        "step_ms": 12,
+        "repeat": 2,
+    },
 }
 
 

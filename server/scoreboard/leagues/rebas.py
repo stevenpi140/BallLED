@@ -163,8 +163,16 @@ def parse(rows: list[dict], cfg: Config, day: date) -> list[Game]:
                 # 進行中：客隊已有第 n 局成績、主隊還沒有 → n 局上；兩隊一樣多 → n 局下
                 inning=(a_innings or None) if state == "live" else (to_int(info.get("innings")) or None),
                 top=(a_innings > h_innings) if state == "live" else None,
+                innings=_innings(away, home) if state in ("live", "final") else [],
                 detail=str(info.get("status", "")),
                 extra={"source": "rebas"},
             )
         )
     return out
+
+
+def _innings(away: dict, home: dict) -> list[tuple[int | None, int | None]]:
+    """scores 是每一局的得分；主隊最後一局不用打時比客隊少一格（或寫 X），補成 None。"""
+    a, h = list(away.get("scores") or []), list(home.get("scores") or [])
+    n = max(len(a), len(h))
+    return [(to_int(a[i]) if i < len(a) else None, to_int(h[i]) if i < len(h) else None) for i in range(n)]

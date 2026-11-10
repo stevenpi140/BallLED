@@ -29,7 +29,7 @@ def build(r: Renderer, cfg: Config, games: list[Game], now: datetime, note: str 
             return [_game_page(r, g, now, hold, live_hold, tomorrow) for g in f1_live]
     if len(games) == 1:
         g = games[0]
-        return [_game_page(r, g, now, hold, live_hold, tomorrow)]
+        return _game_pages(r, g, now, hold, live_hold, tomorrow)
     only_started = not full and any(g.state == "live" for g in games)
     # 總覽頁和單場頁穿插：總覽(1-4) → 第1-4場 → 總覽(5-8) → 第5-8場 ...
     # 每一圈每一場都會輪到一次，比賽再多也不會漏掉
@@ -42,7 +42,17 @@ def build(r: Renderer, cfg: Config, games: list[Game], now: datetime, note: str 
                           id=f"ov:{i}", title=f"總覽 {i + 1}"))
         for g in chunk:
             if not only_started or g.state == "live" or just_final(g, now):
-                pages.append(_game_page(r, g, now, hold, live_hold, tomorrow))
+                pages += _game_pages(r, g, now, hold, live_hold, tomorrow)
+    return pages
+
+
+def _game_pages(r: Renderer, g: Game, now: datetime, hold: int, live_hold: int, tomorrow: bool = False) -> list[Page]:
+    """單場頁；終場的比賽後面再接一頁終場摘要（逐局比分 / 各節比分）。"""
+    pages = [_game_page(r, g, now, hold, live_hold, tomorrow)]
+    if r.has_summary(g):
+        kind = "逐局" if g.is_baseball else "各節"
+        pages.append(Page("summary", hold, r.summary(g), id=page_id(g) + ":sum",
+                          title=f"{g.away.name} vs {g.home.name} {kind}"))
     return pages
 
 

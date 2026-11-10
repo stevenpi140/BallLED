@@ -21,6 +21,8 @@
   .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--dim); flex: none; }
   .dot.ok { background: var(--live); } .dot.bad { background: var(--bad); }
   .sub { color: var(--dim); font-size: 13px; font-weight: 400; margin-left: auto; }
+  .tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 12px; }
+  .tabs button { min-height: 40px; padding: 8px; }
   .screen {
     background: #000; border-radius: 12px; overflow: hidden; border: 1px solid var(--line);
     aspect-ratio: 2 / 1; position: relative;
@@ -30,7 +32,7 @@
   .now b { color: var(--text); font-weight: 600; }
   .pin-tag { color: var(--accent); }
   .ctrl { display: grid; grid-template-columns: 1fr 1.3fr 1fr; gap: 8px; }
-  .tools { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 8px; }
+  .tools { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 8px; }
   button {
     appearance: none; border: 1px solid var(--line); background: var(--btn); color: var(--text);
     border-radius: 10px; padding: 12px 6px; font: inherit; cursor: pointer; min-height: 48px;
@@ -41,6 +43,18 @@
   button:disabled { opacity: .4; }
   .tools button { font-size: 13px; min-height: 42px; padding: 8px 4px; }
   h2 { font-size: 14px; color: var(--dim); font-weight: 600; margin: 20px 2px 8px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px; }
+  .row { display: flex; align-items: center; gap: 10px; }
+  .row + .row { margin-top: 10px; }
+  .row label { flex: none; color: var(--dim); font-size: 13px; min-width: 4.5em; }
+  .row .grow { flex: 1; min-width: 0; }
+  .row small { color: var(--dim); font-size: 12px; }
+  input[type=range] { width: 100%; accent-color: var(--accent); }
+  .val { min-width: 3.2em; text-align: right; font-variant-numeric: tabular-nums; }
+  .small-btn { min-height: 36px; padding: 6px 10px; font-size: 13px; flex: none; }
+  .dnd { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
+  .dnd button { min-height: 42px; font-size: 13px; }
+  .dnd-on { color: var(--accent); font-size: 13px; margin-top: 8px; display: none; }
   .leagues { display: flex; flex-wrap: wrap; gap: 6px; }
   .lg {
     background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
@@ -59,44 +73,180 @@
   .page span b { color: var(--text); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .live { color: var(--live); }
   .toast {
-    position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom)); transform: translateX(-50%);
+    position: fixed; left: 50%; bottom: calc(80px + env(safe-area-inset-bottom)); transform: translateX(-50%);
     background: #2a2e35; color: var(--text); padding: 8px 14px; border-radius: 20px; font-size: 13px;
-    opacity: 0; transition: opacity .2s; pointer-events: none; max-width: 90vw;
+    opacity: 0; transition: opacity .2s; pointer-events: none; max-width: 90vw; z-index: 10;
   }
   .toast.show { opacity: 1; }
   .links { margin-top: 20px; font-size: 12px; color: var(--dim); }
   .links a { color: var(--dim); }
+  /* 設定 */
+  .hint { color: var(--dim); font-size: 12px; margin: 4px 2px 0; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .chip {
+    min-height: 32px; padding: 4px 10px; font-size: 13px; border-radius: 16px; background: var(--btn);
+  }
+  .chip.on { background: var(--btn-on); border-color: var(--accent); color: var(--accent); }
+  .lg-card + .lg-card { margin-top: 8px; }
+  .fav-group { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 8px; }
+  .fav-group summary { cursor: pointer; color: var(--dim); font-size: 13px; padding: 4px 0; }
+  .fav-group .chips { margin-top: 4px; }
+  .lg-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .lg-head b { font-size: 15px; }
+  .lg-head small { color: var(--dim); font-size: 12px; font-weight: 400; margin-left: 6px; }
+  .lg-card.off .chips { display: none; }
+  .switch { position: relative; width: 46px; height: 28px; flex: none; }
+  .switch input { opacity: 0; width: 0; height: 0; position: absolute; }
+  .switch span {
+    position: absolute; inset: 0; background: var(--btn); border: 1px solid var(--line); border-radius: 14px;
+    transition: background .15s; cursor: pointer;
+  }
+  .switch span::after {
+    content: ""; position: absolute; width: 20px; height: 20px; left: 3px; top: 3px; border-radius: 50%;
+    background: var(--dim); transition: transform .15s, background .15s;
+  }
+  .switch input:checked + span { background: var(--btn-on); border-color: var(--accent); }
+  .switch input:checked + span::after { transform: translateX(18px); background: var(--accent); }
+  .switch input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
+  input[type=text], input[type=number], input[type=time], select {
+    background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 8px;
+    padding: 8px 10px; font: inherit; min-height: 40px; width: 100%; min-width: 0;
+  }
+  input[type=number] { width: 6em; }
+  input[type=time] { width: auto; }
+  .add { display: flex; gap: 6px; margin-top: 8px; }
+  .save-bar {
+    position: sticky; bottom: 0; margin: 16px -16px calc(-24px - env(safe-area-inset-bottom));
+    padding: 10px 16px calc(12px + env(safe-area-inset-bottom)); background: linear-gradient(transparent, var(--bg) 30%);
+    display: flex; gap: 8px; align-items: center;
+  }
+  .save-bar button { flex: 1; }
+  .save-bar .primary { background: var(--accent); color: #111; border-color: var(--accent); font-weight: 600; }
+  .save-bar .primary:disabled { background: var(--btn); color: var(--dim); border-color: var(--line); opacity: 1; }
+  [hidden] { display: none !important; }
 </style>
 </head>
 <body>
   <h1><span class="dot" id="boardDot"></span>比分看板<span class="sub" id="boardInfo">讀取中…</span></h1>
 
-  <div class="screen"><img id="screen" alt="看板目前的畫面"></div>
-  <div class="now" id="nowInfo"></div>
-
-  <div class="ctrl">
-    <button id="prev" aria-label="上一頁">◀ 上一頁</button>
-    <button id="pin">📌 固定這頁</button>
-    <button id="next" aria-label="下一頁">下一頁 ▶</button>
-  </div>
-  <div class="tools">
-    <button id="refresh">↻ 立即重抓</button>
-    <button id="chime">🔔 測試報時</button>
-    <button id="marquee">✨ 測試跑馬燈</button>
+  <div class="tabs" role="tablist">
+    <button id="tabRemote" class="on" role="tab" aria-selected="true">遙控</button>
+    <button id="tabSettings" role="tab" aria-selected="false">⚙ 設定</button>
   </div>
 
-  <h2>資料來源</h2>
-  <div class="leagues" id="leagues"></div>
-  <div id="errors"></div>
+  <!-- ===== 遙控 ===== -->
+  <section id="remote">
+    <div class="screen"><img id="screen" alt="看板目前的畫面"></div>
+    <div class="now" id="nowInfo"></div>
 
-  <h2>所有頁面 <span id="cycle" style="font-weight:400"></span></h2>
-  <div class="grid" id="pages"></div>
+    <div class="ctrl">
+      <button id="prev" aria-label="上一頁">◀ 上一頁</button>
+      <button id="pin">📌 固定這頁</button>
+      <button id="next" aria-label="下一頁">下一頁 ▶</button>
+    </div>
+    <div class="tools">
+      <button id="refresh">↻ 重抓</button>
+      <button id="chime">🔔 報時</button>
+      <button id="marquee">✨ 跑馬燈</button>
+      <button id="celebrate">🎉 慶祝</button>
+    </div>
 
-  <div class="links"><a href="/api/status">/api/status</a> · <a href="/api/games">/api/games</a></div>
+    <h2>亮度與勿擾</h2>
+    <div class="card">
+      <div class="row">
+        <label for="bright">亮度</label>
+        <input class="grow" type="range" id="bright" min="1" max="255" step="1">
+        <span class="val" id="brightVal"></span>
+        <button class="small-btn" id="brightAuto">自動</button>
+      </div>
+      <p class="hint" id="brightHint"></p>
+      <div class="dnd">
+        <button id="dnd1h">🌙 勿擾 1 小時</button>
+        <button id="dndMorning">😴 勿擾到早上</button>
+      </div>
+      <div class="dnd-on" id="dndOn"></div>
+    </div>
+
+    <h2>資料來源</h2>
+    <div class="leagues" id="leagues"></div>
+    <div id="errors"></div>
+
+    <h2>所有頁面 <span id="cycle" style="font-weight:400"></span></h2>
+    <div class="grid" id="pages"></div>
+
+    <div class="links"><a href="/api/status">/api/status</a> · <a href="/api/games">/api/games</a></div>
+  </section>
+
+  <!-- ===== 設定 ===== -->
+  <section id="settings" hidden>
+    <h2 style="margin-top:4px">主隊</h2>
+    <div class="card">
+      <p class="hint" style="margin-top:0">主隊的比賽固定排在最前面；贏球時看板會放慶祝動畫。</p>
+      <div id="favChips"></div>
+      <div class="add">
+        <input type="text" id="favInput" placeholder="其他球隊：中文關鍵字或英文縮寫" maxlength="20">
+        <button class="small-btn" id="favAdd">加入</button>
+      </div>
+    </div>
+
+    <h2>聯盟與追蹤球隊</h2>
+    <p class="hint" style="margin:-4px 2px 8px">都不勾 = 這個聯盟每一場都顯示；勾了就只顯示有這些球隊的比賽。</p>
+    <div id="leagueCards"></div>
+
+    <h2>亮度（自動模式）</h2>
+    <div class="card">
+      <div class="row"><label for="sDay">白天</label><input class="grow" type="range" id="sDay" min="1" max="255"><span class="val" id="sDayVal"></span></div>
+      <div class="row"><label for="sNight">夜間</label><input class="grow" type="range" id="sNight" min="0" max="255"><span class="val" id="sNightVal"></span></div>
+      <div class="row"><label>夜間時段</label><input type="time" id="sNightStart"><span>到</span><input type="time" id="sNightEnd"></div>
+      <p class="hint">夜間會自動調暗；有比賽進行中時維持白天亮度。</p>
+    </div>
+
+    <h2>輪播</h2>
+    <div class="card">
+      <div class="row"><label for="sPage">每頁</label><input type="number" id="sPage" min="3" max="60" step="1"><small>秒</small></div>
+      <div class="row"><label for="sLive">比賽中</label><input type="number" id="sLive" min="3" max="120" step="1"><small>秒（進行中的比賽頁）</small></div>
+    </div>
+
+    <h2>時鐘插播</h2>
+    <div class="card">
+      <div class="row"><label>開啟</label><span class="grow"></span><label class="switch"><input type="checkbox" id="sClock"><span></span></label></div>
+      <div class="row"><label for="sClockEvery">每</label>
+        <select id="sClockEvery" style="width:auto"><option>10</option><option>15</option><option>20</option><option>30</option><option>60</option></select>
+        <small>分鐘一次，顯示</small><input type="number" id="sClockMin" min="0" max="60"><small>分鐘</small></div>
+    </div>
+
+    <h2>整點跑馬燈</h2>
+    <div class="card">
+      <div class="row"><label>開啟</label><span class="grow"></span><label class="switch"><input type="checkbox" id="sMarquee"><span></span></label></div>
+      <div class="row"><label for="sMarqueeText">文字</label><input type="text" id="sMarqueeText" maxlength="40"></div>
+      <p class="hint">{hour} 換成幾點（0-23），{hour12} 換成 1-12。</p>
+    </div>
+
+    <h2>主隊贏球慶祝</h2>
+    <div class="card">
+      <div class="row"><label>開啟</label><span class="grow"></span><label class="switch"><input type="checkbox" id="sCelebrate"><span></span></label></div>
+      <div class="row"><label for="sCelebrateText">文字</label><input type="text" id="sCelebrateText" maxlength="40"></div>
+      <p class="hint">{team} 換成隊名，{score} 換成比分（贏的在前）。需要先設定主隊。</p>
+    </div>
+
+    <h2>整點報時（喇叭）</h2>
+    <div class="card">
+      <div class="row"><label>開啟</label><span class="grow"></span><label class="switch"><input type="checkbox" id="sChime"><span></span></label></div>
+      <div class="row"><label for="sVolume">音量</label><input class="grow" type="range" id="sVolume" min="0" max="100"><span class="val" id="sVolumeVal"></span></div>
+    </div>
+
+    <p class="hint" id="fileHint" style="margin-top:16px"></p>
+    <div class="save-bar">
+      <button id="reset">還原</button>
+      <button id="save" class="primary" disabled>儲存設定</button>
+    </div>
+  </section>
+
   <div class="toast" id="toast"></div>
 
 <script>
 const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 let state = null, thumbsKey = "";
 
 function toast(msg) {
@@ -104,7 +254,7 @@ function toast(msg) {
   t.textContent = msg;
   t.classList.add("show");
   clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => t.classList.remove("show"), 1800);
+  toast.timer = setTimeout(() => t.classList.remove("show"), 2200);
 }
 
 function ago(sec) {
@@ -114,16 +264,24 @@ function ago(sec) {
   return `${Math.round(sec / 3600)} 小時前`;
 }
 
+function left(sec) {
+  if (sec < 3600) return `${Math.ceil(sec / 60)} 分鐘`;
+  const h = Math.floor(sec / 3600), m = Math.round((sec % 3600) / 60);
+  return m ? `${h} 小時 ${m} 分` : `${h} 小時`;
+}
+
 async function post(path, okMsg) {
   try {
     const r = await fetch(path, { method: "POST" });
     const j = await r.json().catch(() => ({}));
-    toast(r.ok ? okMsg : (j.error || `失敗（${r.status}）`));
+    toast(r.ok ? (typeof okMsg === "function" ? okMsg(j) : okMsg) : (j.error || `失敗（${r.status}）`));
   } catch (e) {
     toast("連不到伺服器");
   }
   load();
 }
+
+// ---------- 遙控 ----------
 
 function render(s) {
   state = s;
@@ -133,24 +291,40 @@ function render(s) {
   $("boardInfo").textContent = b ? `${online ? "連線中" : "離線"} · ${b.ip} · ${ago(b.seconds_ago)}` : "看板還沒連過來";
 
   const cur = s.pages[s.current] || {};
-  const pinned = s.pin && s.pin === cur.id;
+  const dnd = s.dnd_left > 0;
   $("nowInfo").innerHTML =
-    `<span>目前：<b>${cur.title || cur.id || "—"}</b></span>` +
-    (cur.live ? `<span class="live">● 比賽中</span>` : "") +
+    (dnd ? `<span class="pin-tag">🌙 勿擾中，看板全黑</span>` : `<span>目前：<b>${esc(cur.title || cur.id || "—")}</b></span>`) +
+    (cur.live && !dnd ? `<span class="live">● 比賽中</span>` : "") +
     (s.showing === "tomorrow" ? `<span>明日預告</span>` : "") +
     (s.pin ? `<span class="pin-tag">📌 已固定，${Math.ceil(s.pin_left / 60)} 分鐘後自動恢復輪播</span>` : "");
   $("pin").textContent = s.pin ? "📌 取消固定" : "📌 固定這頁";
   $("pin").classList.toggle("on", !!s.pin);
   $("chime").disabled = !s.chime;
   $("marquee").disabled = !s.marquee;
+  $("celebrate").disabled = !s.celebrate;
+
+  // 亮度：拖曳中不要被輪詢蓋掉
+  const br = s.brightness || {};
+  if (!dragging) {
+    $("bright").value = br.value;
+    $("brightVal").textContent = Math.round(br.value / 255 * 100) + "%";
+  }
+  $("brightAuto").classList.toggle("on", !br.manual);
+  $("brightHint").textContent = br.manual ? "手動亮度：按「自動」恢復白天 / 夜間自動調整" : "自動：照設定的白天 / 夜間亮度";
+  $("dndOn").style.display = dnd ? "block" : "none";
+  $("dndOn").textContent = dnd ? `勿擾中，還有 ${left(s.dnd_left)}。按上面任一個按鈕可以取消。` : "";
+  $("dnd1h").textContent = dnd ? "☀️ 取消勿擾" : "🌙 勿擾 1 小時";
+  $("dndMorning").textContent = dnd ? "☀️ 取消勿擾" : "😴 勿擾到早上";
+  $("dnd1h").classList.toggle("on", dnd);
+  $("dndMorning").classList.toggle("on", dnd);
 
   $("leagues").innerHTML = s.leagues.map((l) => {
     const ok = !l.error;
     const n = s.showing === "tomorrow" ? l.tomorrow : l.games;
-    return `<span class="lg"><span class="dot ${ok ? "ok" : "bad"}"></span>${l.league}<small>${n} 場</small></span>`;
+    return `<span class="lg"><span class="dot ${ok ? "ok" : "bad"}"></span>${esc(l.league)}<small>${n} 場</small></span>`;
   }).join("");
   $("errors").innerHTML = s.leagues.filter((l) => l.error)
-    .map((l) => `<div class="err">${l.league}：${l.error}</div>`).join("");
+    .map((l) => `<div class="err">${esc(l.league)}：${esc(l.error)}</div>`).join("");
 
   const total = s.pages.reduce((a, p) => a + p.hold, 0);
   $("cycle").textContent = `· ${s.pages.length} 頁，輪播一圈約 ${total} 秒`;
@@ -158,8 +332,8 @@ function render(s) {
   if (key !== thumbsKey) {  // 頁面清單變了才重建縮圖，免得一直閃
     thumbsKey = key;
     $("pages").innerHTML = s.pages.map((p) =>
-      `<button class="page" data-id="${p.id}"><img data-i="${p.i}" alt="">` +
-      `<span><b>${p.title || p.id}</b>${p.live ? '<em class="live">●</em>' : ""}</span></button>`).join("");
+      `<button class="page" data-id="${esc(p.id)}"><img data-i="${p.i}" alt="">` +
+      `<span><b>${esc(p.title || p.id)}</b>${p.live ? '<em class="live">●</em>' : ""}</span></button>`).join("");
     refreshThumbs();
   }
   document.querySelectorAll(".page").forEach((el) =>
@@ -172,6 +346,7 @@ function refreshThumbs() {
 }
 
 async function load() {
+  if ($("remote").hidden) return;
   try {
     const r = await fetch("/api/remote", { cache: "no-store" });
     render(await r.json());
@@ -190,14 +365,220 @@ $("pin").onclick = () => state && state.pin
 $("refresh").onclick = () => post("/api/refresh", "已重抓所有聯盟");
 $("chime").onclick = () => post("/api/chime/test", "看板幾秒內會播放");
 $("marquee").onclick = () => post("/api/marquee/test", "看板幾秒內會跑一次");
+$("celebrate").onclick = () => post("/api/celebrate/test", "看板幾秒內會放慶祝動畫");
 $("pages").onclick = (e) => {
   const el = e.target.closest(".page");
   if (el) post(`/api/remote/goto?id=${encodeURIComponent(el.dataset.id)}`, "看板 2 秒內會切過去");
 };
 
-load();
+let dragging = false, brightTimer = null;
+$("bright").addEventListener("input", (e) => {
+  dragging = true;
+  $("brightVal").textContent = Math.round(e.target.value / 255 * 100) + "%";
+  clearTimeout(brightTimer);  // 拖曳時每 250ms 送一次，看板馬上看得到效果
+  brightTimer = setTimeout(() => fetch(`/api/brightness?value=${e.target.value}`, { method: "POST" }), 250);
+});
+$("bright").addEventListener("change", (e) => {
+  clearTimeout(brightTimer);
+  post(`/api/brightness?value=${e.target.value}`, "已改成手動亮度").finally(() => { dragging = false; });
+});
+$("brightAuto").onclick = () => post("/api/brightness", "亮度恢復自動");
+const dndToggle = (q, msg) => () => state && state.dnd_left > 0
+  ? post("/api/dnd", "已取消勿擾")
+  : post(`/api/dnd?${q}`, (j) => msg + (j.until ? `，到 ${j.until}` : ""));
+$("dnd1h").onclick = dndToggle("minutes=60", "勿擾 1 小時");
+$("dndMorning").onclick = dndToggle("until=morning", "勿擾到早上");
+
+// ---------- 設定 ----------
+
+let meta = null, saved = null, draft = null;
+const clone = (o) => JSON.parse(JSON.stringify(o));
+const LEAGUE_ORDER = ["cpbl", "mlb", "nba", "tpbl", "plg", "f1"];
+
+const favOpen = new Set(["cpbl", "tpbl", "plg"]);  // 主隊分組預設展開台灣的聯盟
+
+function favLabel(value) {
+  for (const lg of LEAGUE_ORDER) {
+    const o = (meta.teams[lg] || []).find((t) => t.value === value);
+    if (o) return o.label;
+  }
+  return value;
+}
+
+function chip(label, on, attrs) {
+  return `<button type="button" class="chip${on ? " on" : ""}" ${attrs} aria-pressed="${on}">${esc(label)}</button>`;
+}
+
+function renderSettings() {
+  const v = draft;
+  // 主隊：上面是已選的（點一下取消），下面依聯盟分組（美國聯盟球隊多，預設收起來）
+  const picked = v.favorites.length
+    ? v.favorites.map((f) => chip(favLabel(f) + " ✕", true, `data-fav="${esc(f)}"`)).join("")
+    : `<span class="hint" style="margin:0">還沒選主隊</span>`;
+  let html = `<div class="chips">${picked}</div>`;
+  for (const lg of LEAGUE_ORDER) {
+    const opts = meta.teams[lg] || [];
+    if (!opts.length) continue;
+    const open = favOpen.has(lg) ? " open" : "";
+    html += `<details class="fav-group" data-group="${lg}"${open}><summary>${esc(meta.league_names[lg])}</summary><div class="chips">` +
+      opts.map((t) => chip(t.label, v.favorites.includes(t.value), `data-fav="${esc(t.value)}"`)).join("") +
+      `</div></details>`;
+  }
+  $("favChips").innerHTML = html;
+
+  $("leagueCards").innerHTML = LEAGUE_ORDER.map((lg) => {
+    const l = v.leagues[lg];
+    const on = l.enabled;
+    let body;
+    if (lg === "f1") {
+      body = Object.entries(meta.f1_sessions).map(([k, name]) =>
+        chip(name, l.sessions.includes(k), `data-session="${k}"`)).join("");
+    } else {
+      const opts = meta.teams[lg] || [];
+      const extra = l.teams.filter((t) => !opts.some((o) => o.value === t));
+      body = opts.map((t) => chip(t.label, l.teams.includes(t.value), `data-lg="${lg}" data-team="${esc(t.value)}"`)).join("") +
+        extra.map((t) => chip(t + " ✕", true, `data-lg="${lg}" data-team="${esc(t)}"`)).join("");
+    }
+    const note = lg === "f1" ? "顯示的賽段" : (l.teams.length ? `只看 ${l.teams.length} 隊` : "全部比賽");
+    return `<div class="card lg-card${on ? "" : " off"}">
+      <div class="lg-head"><b>${esc(meta.league_names[lg])}<small>${on ? note : "關閉"}</small></b>
+        <label class="switch"><input type="checkbox" data-enable="${lg}" ${on ? "checked" : ""} aria-label="${esc(meta.league_names[lg])} 開關"><span></span></label></div>
+      <div class="chips">${body}</div></div>`;
+  }).join("");
+
+  $("sDay").value = v.brightness.day; $("sDayVal").textContent = Math.round(v.brightness.day / 255 * 100) + "%";
+  $("sNight").value = v.brightness.night; $("sNightVal").textContent = Math.round(v.brightness.night / 255 * 100) + "%";
+  $("sNightStart").value = v.brightness.night_start; $("sNightEnd").value = v.brightness.night_end;
+  $("sPage").value = v.display.page_seconds; $("sLive").value = v.display.live_page_seconds;
+  $("sClock").checked = v.clock_break.enabled;
+  $("sClockEvery").value = String(v.clock_break.every_minutes);
+  $("sClockMin").value = v.clock_break.minutes;
+  $("sMarquee").checked = v.marquee.enabled; $("sMarqueeText").value = v.marquee.text;
+  $("sCelebrate").checked = v.celebrate.enabled; $("sCelebrateText").value = v.celebrate.text;
+  $("sChime").checked = v.chime.enabled;
+  $("sVolume").value = v.chime.volume; $("sVolumeVal").textContent = v.chime.volume;
+  markDirty();
+}
+
+function markDirty() {
+  const dirty = JSON.stringify(draft) !== JSON.stringify(saved);
+  $("save").disabled = !dirty;
+  $("save").textContent = dirty ? "儲存設定" : "已儲存";
+}
+
+function toggle(list, value) {
+  const i = list.indexOf(value);
+  if (i >= 0) list.splice(i, 1); else list.push(value);
+}
+
+$("favChips").addEventListener("toggle", (e) => {
+  const g = e.target.dataset && e.target.dataset.group;
+  if (g) e.target.open ? favOpen.add(g) : favOpen.delete(g);
+}, true);
+$("favChips").onclick = (e) => {
+  const el = e.target.closest("[data-fav]");
+  if (!el) return;
+  toggle(draft.favorites, el.dataset.fav);
+  renderSettings();
+};
+$("favAdd").onclick = () => {
+  const t = $("favInput").value.trim();
+  if (!t) return;
+  if (!draft.favorites.includes(t)) draft.favorites.push(t);
+  $("favInput").value = "";
+  renderSettings();
+};
+$("favInput").addEventListener("keydown", (e) => { if (e.key === "Enter") $("favAdd").click(); });
+$("leagueCards").onclick = (e) => {
+  const team = e.target.closest("[data-team]");
+  const session = e.target.closest("[data-session]");
+  if (team) { toggle(draft.leagues[team.dataset.lg].teams, team.dataset.team); renderSettings(); }
+  if (session) { toggle(draft.leagues.f1.sessions, session.dataset.session); renderSettings(); }
+};
+$("leagueCards").onchange = (e) => {
+  const lg = e.target.dataset.enable;
+  if (lg) { draft.leagues[lg].enabled = e.target.checked; renderSettings(); }
+};
+
+const bind = (id, fn, ev = "input") => $(id).addEventListener(ev, (e) => { fn(e.target); renderSettings(); });
+bind("sDay", (t) => draft.brightness.day = +t.value);
+bind("sNight", (t) => draft.brightness.night = +t.value);
+bind("sNightStart", (t) => draft.brightness.night_start = t.value, "change");
+bind("sNightEnd", (t) => draft.brightness.night_end = t.value, "change");
+bind("sPage", (t) => draft.display.page_seconds = +t.value, "change");
+bind("sLive", (t) => draft.display.live_page_seconds = +t.value, "change");
+bind("sClock", (t) => draft.clock_break.enabled = t.checked, "change");
+bind("sClockEvery", (t) => draft.clock_break.every_minutes = +t.value, "change");
+bind("sClockMin", (t) => draft.clock_break.minutes = +t.value, "change");
+bind("sMarquee", (t) => draft.marquee.enabled = t.checked, "change");
+bind("sMarqueeText", (t) => draft.marquee.text = t.value, "change");
+bind("sCelebrate", (t) => draft.celebrate.enabled = t.checked, "change");
+bind("sCelebrateText", (t) => draft.celebrate.text = t.value, "change");
+bind("sChime", (t) => draft.chime.enabled = t.checked, "change");
+bind("sVolume", (t) => draft.chime.volume = +t.value);
+
+async function loadSettings() {
+  try {
+    const r = await fetch("/api/settings", { cache: "no-store" });
+    const j = await r.json();
+    meta = j; saved = j.values; draft = clone(saved);
+    $("fileHint").textContent = `存檔會寫回伺服器的 ${j.file}（保留原本的註解，舊檔備份成 .bak），馬上生效，不用重開伺服器。`;
+    renderSettings();
+  } catch (e) {
+    toast("讀不到設定");
+  }
+}
+
+$("save").onclick = async () => {
+  // 文字欄位還在輸入中（沒觸發 change）也要一起存
+  draft.marquee.text = $("sMarqueeText").value;
+  draft.celebrate.text = $("sCelebrateText").value;
+  $("save").disabled = true;
+  try {
+    const r = await fetch("/api/settings", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(draft),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (r.ok) {
+      saved = j.values; draft = clone(saved);
+      toast("已儲存，看板幾秒內會套用");
+      renderSettings();
+    } else {
+      toast(j.error || `儲存失敗（${r.status}）`);
+      markDirty();
+    }
+  } catch (e) {
+    toast("連不到伺服器");
+    markDirty();
+  }
+};
+$("reset").onclick = () => { draft = clone(saved); renderSettings(); };
+
+// ---------- 分頁 ----------
+
+function showTab(name) {
+  const settings = name === "settings";
+  $("remote").hidden = settings;
+  $("settings").hidden = !settings;
+  $("tabRemote").classList.toggle("on", !settings);
+  $("tabSettings").classList.toggle("on", settings);
+  $("tabRemote").setAttribute("aria-selected", String(!settings));
+  $("tabSettings").setAttribute("aria-selected", String(settings));
+  if (settings) loadSettings(); else load();
+  history.replaceState(null, "", settings ? "#settings" : "#");
+}
+$("tabRemote").onclick = () => showTab("remote");
+$("tabSettings").onclick = () => {
+  if (!$("settings").hidden) return;
+  showTab("settings");
+};
+window.addEventListener("beforeunload", (e) => {
+  if (draft && saved && JSON.stringify(draft) !== JSON.stringify(saved)) e.preventDefault();
+});
+
+showTab(location.hash === "#settings" ? "settings" : "remote");
 setInterval(load, 2000);
-setInterval(refreshThumbs, 15000);
+setInterval(() => { if (!$("remote").hidden) refreshThumbs(); }, 15000);
 </script>
 </body>
 </html>

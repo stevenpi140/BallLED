@@ -4,6 +4,7 @@
 #include <Arduino.h>
 #include <ArduinoOTA.h>
 #include <ESP32-HUB75-MatrixPanel-I2S-DMA.h>
+#include <ESPmDNS.h>
 #include <HTTPClient.h>
 #include <Preferences.h>
 #include <WiFi.h>
@@ -31,6 +32,7 @@ static bool offline = false;    // 最近一次抓畫面失敗：右上角畫一
 static char shownId[64] = "";   // 目前顯示中的頁面編號（伺服器的 X-Page-Id），重抓用 ?id=，下一頁用 ?after=
 static char frameVer[16] = "";  // 目前畫面的版本（X-Frame-Ver），重抓時帶上，畫面沒變伺服器就回 304
 static uint8_t brightness = 128;
+static uint32_t lastDiscover = 0;  // 上次在區網找伺服器的時間
 
 // 整點跑馬燈：伺服器在畫面回應標頭告訴看板「還有幾毫秒要跑」，時間到再下載長圖、在看板上自己捲動
 static String marqueePendingId;  // 等待中的跑馬燈編號
@@ -127,8 +129,8 @@ static void setupWifi() {
     delay(1000);
   }
 
-  WiFiManagerParameter serverParam("server", "看板伺服器網址 (例: http://192.168.1.100:8080)", serverUrl,
-                                   sizeof(serverUrl) - 1);
+  WiFiManagerParameter serverParam("server", "看板伺服器網址（留空 = 自動尋找；例: http://192.168.1.100:8080）",
+                                   serverUrl, sizeof(serverUrl) - 1);
   wm.addParameter(&serverParam);
   bool shouldSave = false;
   wm.setSaveParamsCallback([&]() { shouldSave = true; });
@@ -199,6 +201,27 @@ static void setupOta() {
   });
   ArduinoOTA.begin();
   Serial.printf("OTA ready: %s.local (%s)\n", OTA_HOSTNAME, WiFi.localIP().toString().c_str());
+}
+
+// ---------- 自動尋找伺服器（mDNS）----------
+
+// 在區網找廣播 _ballled._tcp 的伺服器；找到就改用它並存起來。ArduinoOTA.begin() 已經啟動 mDNS。
+// 查詢最多會卡 3 秒左右，所以只在開機（沒設定網址）和連不到伺服器時才找。
+static bool discoverServer() {
+  lastDiscover = millis();
+  int n = MDNS.queryService("ballled", "tcp");
+  if (n <= 0) {
+    Serial.println("mDNS: no server found");
+    return false;
+  }
+  char url[sizeof(serverUrl)];
+  snprintf(url, sizeof(url), "http://%s:%u", MDNS.IP(0).toString().c_str(), MDNS.port(0));
+  Serial.printf("mDNS: found %s (%s)\n", url, MDNS.hostname(0).c_str());
+  if (strcmp(url, serverUrl) != 0) {
+    strlcpy(serverUrl, url, sizeof(serverUrl));
+    saveSettings();
+  }
+  return true;
 }
 
 // ---------- 整點跑馬燈 ----------
@@ -304,6 +327,7 @@ enum FetchResult { FETCH_FAIL, FETCH_NEW, FETCH_SAME };
 // refresh = true：重抓目前這頁（畫面沒變伺服器回 304 → FETCH_SAME）；false：要下一頁。
 // 成功時更新 frame[]、總頁數 / 停留時間 / 重抓間隔 / 亮度；moved = 伺服器給的是另一頁（原本那頁不見了、被插隊）
 static FetchResult fetchFrame(bool refresh, uint32_t &holdMs, bool &moved) {
+  if (!serverUrl[0]) return FETCH_FAIL;  // 還沒找到伺服器
   HTTPClient http;
   // 新伺服器看 id / after，舊伺服器只看 page，兩種都帶
   String url = String(serverUrl) + "/frame?page=" + (refresh ? shown : page);
@@ -378,7 +402,16 @@ static void afterFetch(FetchResult r) {
   if (r == FETCH_FAIL) {
     offline = true;
     if (++fails >= FAILS_BEFORE_ERROR) {
-      showText("NO SERVER", serverUrl, 0xF800);
+      // 連不到：每 30 秒在區網重找一次伺服器（伺服器換了 IP、或一開始就沒設定網址）
+      if (lastDiscover == 0 || millis() - lastDiscover >= DISCOVER_INTERVAL_MS) {
+        showText("FIND SERVER", "searching LAN...", 0x07FF);
+        if (discoverServer()) {
+          fails = 0;
+          offline = false;  // 找到了：約 3 秒後的下一次抓畫面就改連新網址
+          return;
+        }
+      }
+      showText("NO SERVER", serverUrl[0] ? serverUrl : "not found on LAN", 0xF800);
     } else if (!wasOffline && rx != frame) {
       drawFrame();  // frame[] 沒被寫壞：重畫目前畫面，加上紅點
     }
@@ -411,6 +444,10 @@ void setup() {
   setupWifi();
   WiFi.setSleep(false);  // 關掉 WiFi 省電模式，抓畫面和無線更新都比較穩
   setupOta();
+  if (!serverUrl[0]) {  // 沒設定伺服器網址：在區網自動尋找
+    showText("FIND SERVER", "searching LAN...", 0x07FF);
+    discoverServer();
+  }
   chimeSetup();
   void *b = psramFound() ? ps_malloc(sizeof(frame)) : malloc(sizeof(frame));  // 面板的 DMA 緩衝區先配好，剩下的才給這裡
   if (b) rx = static_cast<uint16_t *>(b);

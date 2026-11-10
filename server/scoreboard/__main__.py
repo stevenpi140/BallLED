@@ -28,6 +28,7 @@ def cmd_serve(a):
     import uvicorn
 
     os.environ["SCOREBOARD_CONFIG"] = a.config
+    os.environ["SCOREBOARD_PORT"] = str(a.port)  # mDNS 廣播用：讓看板知道要連哪個埠
     uvicorn.run("scoreboard.server:app", host=a.host, port=a.port)
 
 

@@ -42,3 +42,12 @@ def to_int(v):
         return int(float(v))
     except (TypeError, ValueError):
         return None
+
+
+NAME_SUFFIXES = {"Jr.", "Jr", "Sr.", "Sr", "II", "III", "IV"}
+
+
+def last_name(full: str) -> str:
+    """「Shohei Ohtani」→「Ohtani」；「Vladimir Guerrero Jr.」→「Guerrero」。"""
+    parts = [p for p in (full or "").split() if p not in NAME_SUFFIXES]
+    return parts[-1] if parts else ""

@@ -19,6 +19,7 @@ LEAGUE_COLORS = {
 }
 
 BASEBALL = {"CPBL", "MLB"}
+FINAL_ROUNDS = ("世界大賽", "台灣大賽", "總冠軍")  # 賽事標籤有這些字：系列戰贏了是「奪冠」，其他輪是「晉級」
 
 
 @dataclass
@@ -76,10 +77,15 @@ class Game:
     pitcher_now: str = ""  # 目前投手（比賽中）
     win_pitcher: str = ""  # 勝投（終場）
     lose_pitcher: str = ""  # 敗投（終場）
+    innings: list[tuple[Optional[int], Optional[int]]] = field(default_factory=list)  # 逐局得分（客, 主），沒打的半局是 None
     # 籃球
     period: Optional[int] = None
     clock: str = ""
     periods: list[tuple[int, int]] = field(default_factory=list)  # 各節比分（客, 主）
+    leaders: list[tuple[str, int]] = field(default_factory=list)  # 兩隊得分王 [(客隊球員, 分), (主隊球員, 分)]
+    # 季後賽系列戰：兩隊目前的勝場（客, 主）。比賽結束後已經含這一場
+    series: Optional[tuple[int, int]] = None
+    series_over: bool = False  # 系列戰已經分出勝負
     # 賽車（F1）：有這個欄位時，away / home 只是總覽頁借用的文字欄位
     race: Optional[Race] = None
     # 狀態原文（adapter 無法細分時直接顯示）
@@ -122,6 +128,14 @@ class Game:
         if r.lap and r.laps:
             return f"第 {r.lap}/{r.laps} 圈"
         return self.detail or "進行中"
+
+    def series_result(self) -> str:
+        """系列戰分出勝負時：「道奇奪冠」（總冠軍賽）或「道奇晉級」；還沒分出勝負回傳空字串。"""
+        if not self.series or not self.series_over or self.series[0] == self.series[1]:
+            return ""
+        winner = self.away if self.series[0] > self.series[1] else self.home
+        final_round = any(w in self.label for w in FINAL_ROUNDS)
+        return f"{winner.name}{'奪冠' if final_round else '晉級'}"
 
     def short_status(self) -> str:
         """總覽頁用的極短狀態（最多約 3 個半形字寬）。"""

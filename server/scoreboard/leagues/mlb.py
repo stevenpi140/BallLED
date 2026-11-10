@@ -9,7 +9,7 @@ import httpx
 from ..config import Config
 from ..models import Game, TeamLine
 from ..teams import mlb_team
-from .base import parse_iso, to_int, us_dates_for
+from .base import last_name, parse_iso, to_int, us_dates_for
 
 URL = "https://statsapi.mlb.com/api/v1/schedule"
 
@@ -28,20 +28,24 @@ class MLB:
                 "sportId": 1,
                 "startDate": us[0].isoformat(),
                 "endDate": us[-1].isoformat(),
-                "hydrate": "linescore,probablePitcher,venue,decisions",
+                "hydrate": "linescore,probablePitcher,venue,decisions,seriesStatus",
             },
         )
         r.raise_for_status()
         return parse(r.json(), cfg, day)
 
 
-NAME_SUFFIXES = {"Jr.", "Jr", "Sr.", "Sr", "II", "III", "IV"}
+def _series(g: dict, gt: str) -> tuple[int, int] | None:
+    """季後賽的 leagueRecord 就是這個系列戰的戰績（比賽結束後已含這一場）。"""
+    if gt not in "FDLW":
+        return None
+    recs = [(g["teams"][k].get("leagueRecord") or {}).get("wins") for k in ("away", "home")]
+    return (int(recs[0]), int(recs[1])) if None not in recs else None
 
 
-def last_name(full: str) -> str:
-    """「Shohei Ohtani」→「Ohtani」；「Vladimir Guerrero Jr.」→「Guerrero」。"""
-    parts = [p for p in (full or "").split() if p not in NAME_SUFFIXES]
-    return parts[-1] if parts else ""
+def _innings(ls: dict) -> list[tuple[int | None, int | None]]:
+    return [(to_int((i.get("away") or {}).get("runs")), to_int((i.get("home") or {}).get("runs")))
+            for i in ls.get("innings") or []]
 
 
 def _side(t: dict) -> TeamLine:
@@ -121,6 +125,9 @@ def parse(data: dict, cfg: Config, day: date) -> list[Game]:
                     pitcher_now="" if state != "live" or between else last_name((defense.get("pitcher") or {}).get("fullName", "")),
                     win_pitcher=last_name((dec.get("winner") or {}).get("fullName", "")) if state == "final" else "",
                     lose_pitcher=last_name((dec.get("loser") or {}).get("fullName", "")) if state == "final" else "",
+                    innings=_innings(ls) if state in ("live", "final") else [],
+                    series=_series(g, gt) if gt in SERIES else None,
+                    series_over=bool((g.get("seriesStatus") or {}).get("isOver")),
                     bases=(bool(offense.get("first")), bool(offense.get("second")), bool(offense.get("third")))
                     if state == "live"
                     else None,
