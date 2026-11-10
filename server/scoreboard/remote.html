@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0d0f12">
+<title>比分看板遙控</title>
+<style>
+  :root {
+    --bg: #0d0f12; --panel: #171a1f; --line: #262a31; --text: #e6e8eb; --dim: #8b919a;
+    --accent: #ffd23c; --live: #3ce65a; --bad: #ff4d4d; --btn: #22262d; --btn-on: #3a3220;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 15px/1.45 system-ui, -apple-system, "Noto Sans TC", "Microsoft JhengHei", sans-serif;
+    padding: 12px 16px calc(24px + env(safe-area-inset-bottom));
+    max-width: 720px; margin-inline: auto;
+  }
+  h1 { font-size: 17px; margin: 4px 0 10px; display: flex; align-items: center; gap: 8px; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--dim); flex: none; }
+  .dot.ok { background: var(--live); } .dot.bad { background: var(--bad); }
+  .sub { color: var(--dim); font-size: 13px; font-weight: 400; margin-left: auto; }
+  .screen {
+    background: #000; border-radius: 12px; overflow: hidden; border: 1px solid var(--line);
+    aspect-ratio: 2 / 1; position: relative;
+  }
+  .screen img { width: 100%; height: 100%; display: block; image-rendering: pixelated; }
+  .now { margin: 8px 2px 12px; color: var(--dim); font-size: 13px; display: flex; gap: 8px; flex-wrap: wrap; }
+  .now b { color: var(--text); font-weight: 600; }
+  .pin-tag { color: var(--accent); }
+  .ctrl { display: grid; grid-template-columns: 1fr 1.3fr 1fr; gap: 8px; }
+  .tools { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 8px; }
+  button {
+    appearance: none; border: 1px solid var(--line); background: var(--btn); color: var(--text);
+    border-radius: 10px; padding: 12px 6px; font: inherit; cursor: pointer; min-height: 48px;
+    -webkit-tap-highlight-color: transparent; touch-action: manipulation;
+  }
+  button:active { transform: scale(.97); }
+  button.on { background: var(--btn-on); border-color: var(--accent); color: var(--accent); }
+  button:disabled { opacity: .4; }
+  .tools button { font-size: 13px; min-height: 42px; padding: 8px 4px; }
+  h2 { font-size: 14px; color: var(--dim); font-weight: 600; margin: 20px 2px 8px; }
+  .leagues { display: flex; flex-wrap: wrap; gap: 6px; }
+  .lg {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+    padding: 5px 9px; font-size: 13px; display: flex; align-items: center; gap: 6px;
+  }
+  .lg small { color: var(--dim); }
+  .err { color: var(--bad); font-size: 12px; margin: 6px 2px 0; word-break: break-all; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+  .page {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 6px;
+    cursor: pointer; text-align: left; color: inherit; font: inherit; min-height: 0;
+  }
+  .page.cur { border-color: var(--accent); }
+  .page img { width: 100%; aspect-ratio: 2 / 1; display: block; image-rendering: pixelated; border-radius: 6px; background: #000; }
+  .page span { display: flex; justify-content: space-between; gap: 4px; font-size: 12px; margin-top: 4px; color: var(--dim); }
+  .page span b { color: var(--text); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .live { color: var(--live); }
+  .toast {
+    position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom)); transform: translateX(-50%);
+    background: #2a2e35; color: var(--text); padding: 8px 14px; border-radius: 20px; font-size: 13px;
+    opacity: 0; transition: opacity .2s; pointer-events: none; max-width: 90vw;
+  }
+  .toast.show { opacity: 1; }
+  .links { margin-top: 20px; font-size: 12px; color: var(--dim); }
+  .links a { color: var(--dim); }
+</style>
+</head>
+<body>
+  <h1><span class="dot" id="boardDot"></span>比分看板<span class="sub" id="boardInfo">讀取中…</span></h1>
+
+  <div class="screen"><img id="screen" alt="看板目前的畫面"></div>
+  <div class="now" id="nowInfo"></div>
+
+  <div class="ctrl">
+    <button id="prev" aria-label="上一頁">◀ 上一頁</button>
+    <button id="pin">📌 固定這頁</button>
+    <button id="next" aria-label="下一頁">下一頁 ▶</button>
+  </div>
+  <div class="tools">
+    <button id="refresh">↻ 立即重抓</button>
+    <button id="chime">🔔 測試報時</button>
+    <button id="marquee">✨ 測試跑馬燈</button>
+  </div>
+
+  <h2>資料來源</h2>
+  <div class="leagues" id="leagues"></div>
+  <div id="errors"></div>
+
+  <h2>所有頁面 <span id="cycle" style="font-weight:400"></span></h2>
+  <div class="grid" id="pages"></div>
+
+  <div class="links"><a href="/api/status">/api/status</a> · <a href="/api/games">/api/games</a></div>
+  <div class="toast" id="toast"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let state = null, thumbsKey = "";
+
+function toast(msg) {
+  const t = $("toast");
+  t.textContent = msg;
+  t.classList.add("show");
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => t.classList.remove("show"), 1800);
+}
+
+function ago(sec) {
+  if (sec == null) return "";
+  if (sec < 60) return `${Math.round(sec)} 秒前`;
+  if (sec < 3600) return `${Math.round(sec / 60)} 分鐘前`;
+  return `${Math.round(sec / 3600)} 小時前`;
+}
+
+async function post(path, okMsg) {
+  try {
+    const r = await fetch(path, { method: "POST" });
+    const j = await r.json().catch(() => ({}));
+    toast(r.ok ? okMsg : (j.error || `失敗（${r.status}）`));
+  } catch (e) {
+    toast("連不到伺服器");
+  }
+  load();
+}
+
+function render(s) {
+  state = s;
+  const b = s.board;
+  const online = b && b.seconds_ago < 15;
+  $("boardDot").className = "dot " + (b ? (online ? "ok" : "bad") : "");
+  $("boardInfo").textContent = b ? `${online ? "連線中" : "離線"} · ${b.ip} · ${ago(b.seconds_ago)}` : "看板還沒連過來";
+
+  const cur = s.pages[s.current] || {};
+  const pinned = s.pin && s.pin === cur.id;
+  $("nowInfo").innerHTML =
+    `<span>目前：<b>${cur.title || cur.id || "—"}</b></span>` +
+    (cur.live ? `<span class="live">● 比賽中</span>` : "") +
+    (s.showing === "tomorrow" ? `<span>明日預告</span>` : "") +
+    (s.pin ? `<span class="pin-tag">📌 已固定，${Math.ceil(s.pin_left / 60)} 分鐘後自動恢復輪播</span>` : "");
+  $("pin").textContent = s.pin ? "📌 取消固定" : "📌 固定這頁";
+  $("pin").classList.toggle("on", !!s.pin);
+  $("chime").disabled = !s.chime;
+  $("marquee").disabled = !s.marquee;
+
+  $("leagues").innerHTML = s.leagues.map((l) => {
+    const ok = !l.error;
+    const n = s.showing === "tomorrow" ? l.tomorrow : l.games;
+    return `<span class="lg"><span class="dot ${ok ? "ok" : "bad"}"></span>${l.league}<small>${n} 場</small></span>`;
+  }).join("");
+  $("errors").innerHTML = s.leagues.filter((l) => l.error)
+    .map((l) => `<div class="err">${l.league}：${l.error}</div>`).join("");
+
+  const total = s.pages.reduce((a, p) => a + p.hold, 0);
+  $("cycle").textContent = `· ${s.pages.length} 頁，輪播一圈約 ${total} 秒`;
+  const key = s.pages.map((p) => p.id).join("|");
+  if (key !== thumbsKey) {  // 頁面清單變了才重建縮圖，免得一直閃
+    thumbsKey = key;
+    $("pages").innerHTML = s.pages.map((p) =>
+      `<button class="page" data-id="${p.id}"><img data-i="${p.i}" alt="">` +
+      `<span><b>${p.title || p.id}</b>${p.live ? '<em class="live">●</em>' : ""}</span></button>`).join("");
+    refreshThumbs();
+  }
+  document.querySelectorAll(".page").forEach((el) =>
+    el.classList.toggle("cur", el.dataset.id === cur.id));
+}
+
+function refreshThumbs() {
+  const t = Date.now();
+  document.querySelectorAll(".page img").forEach((img) => { img.src = `/preview/${img.dataset.i}.png?t=${t}`; });
+}
+
+async function load() {
+  try {
+    const r = await fetch("/api/remote", { cache: "no-store" });
+    render(await r.json());
+  } catch (e) {
+    $("boardDot").className = "dot bad";
+    $("boardInfo").textContent = "連不到伺服器";
+  }
+  $("screen").src = `/preview/current.png?t=${Date.now()}`;
+}
+
+$("prev").onclick = () => post("/api/remote/prev", "看板 2 秒內會切過去");
+$("next").onclick = () => post("/api/remote/next", "看板 2 秒內會切過去");
+$("pin").onclick = () => state && state.pin
+  ? post("/api/remote/unpin", "已恢復輪播")
+  : post("/api/remote/pin", "已固定目前這頁");
+$("refresh").onclick = () => post("/api/refresh", "已重抓所有聯盟");
+$("chime").onclick = () => post("/api/chime/test", "看板幾秒內會播放");
+$("marquee").onclick = () => post("/api/marquee/test", "看板幾秒內會跑一次");
+$("pages").onclick = (e) => {
+  const el = e.target.closest(".page");
+  if (el) post(`/api/remote/goto?id=${encodeURIComponent(el.dataset.id)}`, "看板 2 秒內會切過去");
+};
+
+load();
+setInterval(load, 2000);
+setInterval(refreshThumbs, 15000);
+</script>
+</body>
+</html>

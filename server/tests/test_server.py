@@ -1,6 +1,7 @@
 """端對端測試：用假資料跑整個 HTTP 伺服器，確認 ESP32 拿到的畫面格式正確。"""
 
 import os
+import time
 
 from fastapi.testclient import TestClient
 
@@ -42,7 +43,7 @@ def test_status_and_preview(monkeypatch):
         s = c.get("/api/status").json()
         assert s["games"] == 5 and s["pages"] == 4 and s["cycle_seconds"] > 0
         assert c.get("/preview/1.png").headers["content-type"] == "image/png"
-        assert "點陣看板預覽" in c.get("/").text
+        assert "比分看板" in c.get("/").text
         assert len(c.get("/api/games").json()) == 5
 
 
@@ -220,3 +221,36 @@ def test_score_interrupt_jumps_then_returns(monkeypatch):
         assert c.get("/frame", params={"after": "g:MLB:d1"}).headers["X-Page-Id"] == "ov:1"
         # 同一次得分不會再插隊
         assert c.get("/frame", params={"after": "g:NBA:d2"}).headers["X-Page-Id"] == "ov:1"
+
+
+def test_remote_controls(monkeypatch):
+    with _client(monkeypatch, _no_f1()) as c:
+        server._cache["key"] = None
+        server._control.update(pin=None, goto=None)
+        cur = c.get("/frame", params={"after": ""}).headers["X-Page-Id"]  # 看板正在第 0 頁
+        r = c.get("/api/remote").json()
+        assert r["pages"][r["current"]]["id"] == cur and r["pages"][1]["title"] == "道奇 vs 藍鳥"
+        assert c.get("/preview/current.png").headers["content-type"] == "image/png"
+        # 下一頁：看板下一次來問（就算只是重抓同一頁）就換過去
+        assert c.post("/api/remote/next").json()["goto"] == "g:MLB:d1"
+        assert c.get("/frame", params={"id": cur}).headers["X-Page-Id"] == "g:MLB:d1"
+        assert c.get("/frame", params={"id": "g:MLB:d1"}).headers["X-Page-Id"] == "g:MLB:d1"  # 只換一次
+        # 固定這頁：換頁時一直給同一頁
+        assert c.post("/api/remote/pin").json()["pin"] == "g:MLB:d1"
+        for _ in range(3):
+            assert c.get("/frame", params={"after": "g:MLB:d1"}).headers["X-Page-Id"] == "g:MLB:d1"
+        assert c.get("/api/remote").json()["pin_left"] > 3 * 3600 - 10
+        c.post("/api/remote/unpin")
+        assert c.get("/frame", params={"after": "g:MLB:d1"}).headers["X-Page-Id"] == "g:NBA:d2"
+        # 點縮圖跳頁
+        c.post("/api/remote/goto", params={"id": "ov:1"})
+        assert c.get("/frame", params={"after": "g:NBA:d2"}).headers["X-Page-Id"] == "ov:1"
+        assert c.post("/api/remote/nope").status_code == 400
+
+
+def test_pin_expires(monkeypatch):
+    with _client(monkeypatch, _no_f1()) as c:
+        server._cache["key"] = None
+        server._control.update(pin="g:NBA:d2", pin_until=time.time() - 1, goto=None)
+        assert c.get("/frame", params={"after": "ov:0"}).headers["X-Page-Id"] == "g:MLB:d1"
+        assert server._control["pin"] is None

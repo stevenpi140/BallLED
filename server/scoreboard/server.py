@@ -19,6 +19,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 import time
 import zlib
+from pathlib import Path
 from io import BytesIO
 
 from fastapi import FastAPI, Query, Request, Response
@@ -67,6 +68,14 @@ _resume: dict[str, str] = {}  # 看板 IP -> 時鐘插播開始前最後顯示�
 _jump_back: dict[str, tuple[str, str]] = {}  # 看板 IP -> (插隊的頁, 插隊前顯示的頁)：插隊那頁播完回到原本的位置
 _jumped: dict[tuple[str, str], float] = {}  # (看板 IP, 頁面編號) -> 上次插隊（或已經看過）的得分時間
 TRANSIENT = ("clock", "idle")
+PIN_HOURS = 3  # 遙控頁「固定這頁」最多固定多久，忘了取消也會自己恢復輪播
+_control: dict = {"pin": None, "pin_until": 0.0, "goto": None}  # 遙控頁的指令：固定某頁、下一次換到某頁
+
+
+def _pinned() -> str | None:
+    if _control["pin"] and time.time() > _control["pin_until"]:
+        _control["pin"] = None
+    return _control["pin"]
 
 
 def _pages():
@@ -74,7 +83,7 @@ def _pages():
     games = agg.games()
     # 看板每 2 秒就會來抓一次：比賽資料沒變、又在同一分鐘內（開打倒數以分鐘為單位），就沿用上次畫好的頁面
     tomorrow = agg.showing_tomorrow()  # 今天的比賽都結束了：輪播明天的預告
-    clock = playlist.clock_break_ms(cfg, now, _any_live(games)) > 0  # 每 10 分鐘的時鐘插播
+    clock = playlist.clock_break_ms(cfg, now, _any_live(games)) > 0 and not _pinned()  # 每 10 分鐘的時鐘插播（固定某頁時不插播）
     hl = tuple(g.id for g in games if (g.extra.get("scored") or {}).get("at", 0) > now.timestamp() - events.HIGHLIGHT_SECONDS)
     key = (now.strftime("%Y-%m-%d %H:%M"), tomorrow, clock, repr(games), hl)  # hl：得分標黃的時間到了要重畫
     if _cache["key"] != key:
@@ -138,6 +147,13 @@ def _pick(pages, ip: str, id: str | None, after: str | None, page: int, games=()
     id：重抓同一頁（那頁不見了，就給它原本位置的下一頁）；after：給這頁的下一頁；兩個都沒有：舊韌體的頁碼。
     """
     ids = [p.id for p in pages]
+    pin, goto = _pinned(), _control["goto"]
+    if pin in ids:  # 遙控頁固定了這頁
+        _control["goto"] = None
+        return ids.index(pin)
+    if goto in ids:  # 遙控頁按了上一頁 / 下一頁 / 點了某頁：不管看板要什麼，先給這頁
+        _control["goto"] = None
+        return ids.index(goto)
     if id is not None:
         if id in ids:
             return ids.index(id)
@@ -261,7 +277,7 @@ def chime_test():
     return {"ok": True, "seconds": round(len(chime.pcm() or b"") / 2 / 48000, 1)}
 
 
-@app.get("/preview/{page}.png")
+@app.get("/preview/{page:int}.png")
 def preview_png(page: int, led: bool = True):
     _, _, pages = _pages()
     p = pages[page % len(pages)]
@@ -274,19 +290,67 @@ def preview_png(page: int, led: bool = True):
     return Response(buf.getvalue(), media_type="image/png", headers={"Cache-Control": "no-store"})
 
 
+REMOTE_HTML = Path(__file__).with_name("remote.html")
+
+
 @app.get("/", response_class=HTMLResponse)
 def index():
+    """手機遙控頁：看板目前的畫面、各聯盟狀態、上一頁 / 下一頁 / 固定這頁、所有頁面縮圖。"""
+    return HTMLResponse(REMOTE_HTML.read_text(encoding="utf-8"), headers={"Cache-Control": "no-store"})
+
+
+def _current(pages) -> int:
+    """看板現在顯示的是第幾頁（看板還沒連過來就當第 0 頁）。"""
+    ids = [p.id for p in pages]
+    cur = _board.get("page_id")
+    return ids.index(cur) if cur in ids else 0
+
+
+@app.get("/preview/current.png")
+def preview_current(led: bool = True):
     _, _, pages = _pages()
-    imgs = "".join(
-        f'<figure><img src="/preview/{i}.png?t=0" data-i="{i}"><figcaption>{i}: {p.kind} · {p.hold_ms // 1000}s</figcaption></figure>'
-        for i, p in enumerate(pages)
-    )
-    return f"""<!doctype html><meta charset="utf-8"><title>Scoreboard 預覽</title>
-<style>body{{background:#111;color:#ccc;font-family:sans-serif;margin:16px}}
-img{{width:min(768px,100%);image-rendering:pixelated;border-radius:8px}}figure{{margin:0 0 16px}}</style>
-<h3>點陣看板預覽（每 10 秒更新）</h3>{imgs}
-<p><a href="/api/games" style="color:#8cf">/api/games</a> · <a href="/api/status" style="color:#8cf">/api/status</a></p>
-<script>setInterval(()=>document.querySelectorAll('img').forEach(i=>i.src=`/preview/${{i.dataset.i}}.png?t=${{Date.now()}}`),10000)</script>"""
+    return preview_png(_current(pages), led)
+
+
+@app.get("/api/remote")
+def api_remote():
+    _, games, pages = _pages()
+    pin = _pinned()
+    return {
+        "board": {**_board, "seconds_ago": round(time.time() - _board["last_seen"], 1)} if _board else None,
+        "current": _current(pages),
+        "pages": [{"i": i, "id": p.id, "kind": p.kind, "title": p.title, "live": p.live, "hold": p.hold_ms // 1000}
+                  for i, p in enumerate(pages)],
+        "pin": pin,
+        "pin_left": max(0, round(_control["pin_until"] - time.time())) if pin else 0,
+        "showing": "tomorrow" if agg.showing_tomorrow() else "today",
+        "leagues": agg.status(),
+        "chime": chime.enabled,
+        "marquee": marquee.enabled,
+    }
+
+
+@app.post("/api/remote/{action}")
+def api_remote_action(action: str, id: str | None = None):
+    """next / prev：從看板目前那頁往後 / 往前一頁；goto?id=：跳到某頁；pin：固定目前（或 id 指定的）那頁；unpin：取消固定。"""
+    _, _, pages = _pages()
+    ids = [p.id for p in pages]
+    cur = _current(pages)
+    if action in ("next", "prev"):
+        _control["pin"] = None
+        _control["goto"] = ids[(cur + (1 if action == "next" else -1)) % len(ids)]
+    elif action == "goto" and id in ids:
+        _control["pin"] = None
+        _control["goto"] = id
+    elif action == "pin":
+        target = id if id in ids else ids[cur]
+        _control["pin"], _control["pin_until"] = target, time.time() + PIN_HOURS * 3600
+        _control["goto"] = target
+    elif action == "unpin":
+        _control["pin"] = _control["goto"] = None
+    else:
+        return JSONResponse({"ok": False, "error": f"不認得的指令：{action}"}, status_code=400)
+    return {"ok": True, "goto": _control["goto"], "pin": _pinned()}
 
 
 @app.get("/api/games")

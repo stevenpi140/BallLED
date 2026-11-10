@@ -101,6 +101,7 @@ class Page:
     image: Image.Image
     live: bool = False  # 這頁有進行中的比賽：看板停留期間會定期重抓，比分才會即時更新
     clock_msg: str | list[str] | None = None  # 時鐘頁（idle / clock）的底列文字（多行就輪流顯示）：每次請求都用當下時間重畫，秒數才會走
+    title: str = ""  # 遙控頁上顯示的名稱（總覽 1、道奇 vs 藍鳥）
     id: str = ""  # 穩定的頁面編號（ov:0、g:MLB:12345、idle、clock）：看板用它重抓同一頁、要下一頁
 
 
