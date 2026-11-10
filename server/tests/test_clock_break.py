@@ -43,3 +43,20 @@ def test_clock_page_summary():
     # 底列有摘要文字（和沒有比賽時的底列不同）
     empty = playlist.clock_page(r, [], _at(9, 0))
     assert page.image.crop((0, 50, 128, 64)).tobytes() != empty.image.crop((0, 50, 128, 64)).tobytes()
+
+
+def test_live_games_shorten_clock_break():
+    assert playlist.clock_break_ms(CFG, _at(9, 0, 5), live=True) == 10_000  # 比賽進行中只插 15 秒
+    assert playlist.clock_break_ms(CFG, _at(9, 0, 20), live=True) == 0
+    assert playlist.clock_break_ms(CFG, _at(9, 0, 20)) > 0  # 沒比賽：照樣 2 分鐘
+
+
+def test_clock_page_rotates_live_scores():
+    from scoreboard.demo import demo_games
+    from scoreboard.render import Renderer
+
+    games = [g for g in demo_games(CFG) if g.league != "F1"]
+    p = playlist.clock_page(Renderer(), games, _at(9, 0))
+    assert p.clock_msg == ["道奇 3-2 藍鳥 7下", "勇士 88-91 湖人 Q3"]
+    texts = {playlist.clock_text(p, _at(9, 0, s)) for s in range(0, 8)}
+    assert texts == set(p.clock_msg)  # 每 4 秒換一行

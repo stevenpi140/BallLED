@@ -70,9 +70,16 @@ class Game:
     top: Optional[bool] = None  # True = 上半局
     outs: Optional[int] = None
     bases: Optional[tuple[bool, bool, bool]] = None  # 一、二、三壘有人
+    balls: Optional[int] = None  # 好壞球數（比賽中）
+    strikes: Optional[int] = None
+    batter: str = ""  # 目前打者（比賽中）
+    pitcher_now: str = ""  # 目前投手（比賽中）
+    win_pitcher: str = ""  # 勝投（終場）
+    lose_pitcher: str = ""  # 敗投（終場）
     # 籃球
     period: Optional[int] = None
     clock: str = ""
+    periods: list[tuple[int, int]] = field(default_factory=list)  # 各節比分（客, 主）
     # 賽車（F1）：有這個欄位時，away / home 只是總覽頁借用的文字欄位
     race: Optional[Race] = None
     # 狀態原文（adapter 無法細分時直接顯示）

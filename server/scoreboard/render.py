@@ -24,6 +24,7 @@ LIGHT = (190, 190, 190)
 YELLOW = (255, 210, 60)
 RED = (255, 50, 50)
 GREEN = (60, 230, 90)
+SOFT_YELLOW = (170, 140, 40)  # 總覽頁的開打倒數
 WEEKDAYS = "一二三四五六日"
 OVERVIEW_TOP = 12  # 總覽頁標題列高度
 OVERVIEW_ROW_H = 12  # 12px 字型剛好一列
@@ -77,6 +78,9 @@ MINI = {
     "9": ["111", "101", "111", "001", "111"],
     "H": ["101", "101", "111", "101", "101"],
     "E": ["111", "100", "111", "100", "111"],
+    "B": ["110", "101", "110", "101", "110"],
+    "S": ["011", "100", "010", "001", "110"],
+    "O": ["010", "101", "101", "101", "010"],
 }
 
 
@@ -96,7 +100,7 @@ class Page:
     hold_ms: int
     image: Image.Image
     live: bool = False  # 這頁有進行中的比賽：看板停留期間會定期重抓，比分才會即時更新
-    clock_msg: str | None = None  # 時鐘頁（idle / clock）的底列文字：每次請求都用當下時間重畫，秒數才會走
+    clock_msg: str | list[str] | None = None  # 時鐘頁（idle / clock）的底列文字（多行就輪流顯示）：每次請求都用當下時間重畫，秒數才會走
     id: str = ""  # 穩定的頁面編號（ov:0、g:MLB:12345、idle、clock）：看板用它重抓同一頁、要下一頁
 
 
@@ -163,18 +167,16 @@ class Renderer:
                         d.point((x + i * 4 + rx, y + ry), fill=fill)
         return width
 
-    def _overview_layout(self, rows, drop_final: bool) -> dict | None:
+    def _overview_layout(self, rows) -> dict | None:
         """總覽頁的共用欄位位置；放不下就回傳 None。"""
         f = self.small
-        show = [bool(st) and g.state != "postponed" and not (drop_final and g.state == "final")
-                for g, *_, st in rows]
-        st_w = max((self.ink_w(st, f) + 3 for (*_, st), on in zip(rows, show) if on), default=0)
+        st_w = max((self.ink_w(st, f) + 3 for *_, st, _ in rows if st), default=0)
         away_w = max((self.tw(a, f) for _, a, *_ in rows), default=0)
         home_w = max((self.tw(h, f) for _, _, h, *_ in rows), default=0)
         home_right = self.w - st_w
         lo, hi = 4 + away_w + 2, home_right - home_w - 2  # 比分可以用的範圍（左右各留 2px）
         need_l = need_r = sep_w = 0
-        for *_, mid, _, _ in rows:
+        for _, _, _, mid, *_ in rows:
             left, sep, right = _split_mid(mid)
             if sep:
                 need_l, need_r = max(need_l, self.tw(left, f)), max(need_r, self.tw(right, f))
@@ -185,7 +187,17 @@ class Renderer:
         if need_l + sep_w + need_r > hi - lo:
             return None
         sep_x = (lo + hi - (need_l + sep_w + need_r)) // 2 + need_l
-        return {"home_right": home_right, "sep_x": sep_x, "show": show}
+        return {"home_right": home_right, "sep_x": sep_x}
+
+    def _ov_status(self, g: Game, now: datetime, tomorrow: bool) -> tuple[str, tuple]:
+        """總覽頁最右邊的狀態欄：進行中「7下」「Q3」、60 分鐘內開打「17分」；終場、延賽不顯示（整列變暗 / 中間寫延賽）。"""
+        if g.state == "live":
+            return g.short_status(), GREEN
+        if g.state == "pre" and not tomorrow:
+            mins = int((g.start - now).total_seconds() // 60)
+            if 0 < mins <= 60:
+                return f"{mins}分", SOFT_YELLOW
+        return "", DIM
 
     # ---------- 頁面 ----------
     def overview(self, games: list[Game], now: datetime, page: int = 1, pages: int = 1,
@@ -193,40 +205,51 @@ class Renderer:
         img, d = self._canvas()
         day = now + timedelta(days=1) if tomorrow else now
         title = f"{'明日' if tomorrow else '今日'} {day.month}/{day.day}({WEEKDAYS[day.weekday()]})"
-        self.text(d, (1, 0), title, self.small, YELLOW)
-        if pages > 1:
-            self.text(d, (self.w - 1, 0), f"{page}/{pages}", self.small, DIM, anchor_right=True)
+        tx = 1 + self.text(d, (1, 0), title, self.small, YELLOW)
+        clock_w = self.text(d, (self.w - 1, 0), now.strftime("%H:%M"), self.small, LIGHT, anchor_right=True)
+        if pages > 1:  # 第幾頁：標題和時間中間的小點，目前這頁亮
+            dots_w = pages * 4 - 2
+            x0 = (tx + self.w - 1 - clock_w) // 2 - dots_w // 2
+            for i in range(pages):
+                d.rectangle([x0 + i * 4, 5, x0 + i * 4 + 1, 6], fill=WHITE if i + 1 == page else DARK)
+        shown = games[: self.overview_rows]
+        if any(g.extra.get("stale") for g in shown):
+            d.rectangle([self.w - 2, 0, self.w - 1, 1], fill=RED)  # 有聯盟的資料太久沒更新
         rows = []
-        for g in games[: self.overview_rows]:
+        for g in shown:
+            stale = g.extra.get("stale", 0) >= 2
             if g.state == "pre":
                 mid, mid_color = g.start.strftime("%H:%M"), DIM
             elif g.race is not None and g.state != "postponed":
                 # F1：中間放領先（或冠軍）車手的代碼
                 lead = g.race.drivers[0] if g.race.drivers else None
                 mid = lead.code if lead else "--"
-                mid_color = (lead.color if lead else WHITE) if g.state == "live" else DIM
+                mid_color = (lead.color if lead else WHITE) if g.state == "live" and not stale else DIM
             elif g.state == "postponed":
                 mid, mid_color = "延賽", DIM
             else:
-                mid, mid_color = f"{g.away.score or 0}-{g.home.score or 0}", WHITE if g.state == "live" else DIM
-            away = g.away.name if g.race is not None else _tiny(g.away.name)  # F1 分站名稱最多 4 字，不截短
-            rows.append((g, away, _tiny(g.home.name), mid, mid_color, g.short_status()))
-        # 固定欄位：每一列共用同一個「主隊右緣」和「比分中心」，上下才會對齊。
-        # 放不下時先拿掉終場的「終」（比分已經變暗，看得出是終場）
-        layout = self._overview_layout(rows, drop_final=False) or self._overview_layout(rows, drop_final=True)
-        for i, (g, away, home, mid, mid_color, st) in enumerate(rows):
+                mid = f"{g.away.score or 0}-{g.home.score or 0}"
+                mid_color = WHITE if g.state == "live" and not stale else DIM
+            away = g.away.name[:2] if g.race is not None else _tiny(g.away.name)  # F1 分站名取前 2 字，不撐寬整欄
+            st, st_color = self._ov_status(g, now, tomorrow)
+            rows.append((g, away, _tiny(g.home.name), mid, mid_color, st, st_color))
+        # 固定欄位：每一列共用同一個「主隊右緣」和「比分中心」，上下才會對齊
+        layout = self._overview_layout(rows)
+        for i, (g, away, home, mid, mid_color, st, st_color) in enumerate(rows):
             y = OVERVIEW_TOP + i * OVERVIEW_ROW_H
             d.rectangle([0, y + 2, 1, y + 11], fill=LEAGUE_COLORS.get(g.league, WHITE))
             win_a, win_h = _winner(g)
+            done = g.state == "final"
             if layout:
-                home_right, sx, show = layout["home_right"], layout["sep_x"], layout["show"][i]
+                home_right, sx = layout["home_right"], layout["sep_x"]
             else:  # 真的放不下：退回每列各自置中
-                show = g.state not in ("final", "postponed") and bool(st)
-                home_right = self.w - (self.ink_w(st, self.small) + 3 if show else 0)
+                home_right = self.w - (self.ink_w(st, self.small) + 3 if st else 0)
                 aw, hw = self.tw(away, self.small), self.tw(home, self.small)
                 sx = (4 + aw + home_right - hw) // 2 - self.tw(mid, self.small) // 2 + self.tw(_split_mid(mid)[0], self.small)
-            self.text(d, (4, y), away, self.small, DIM if win_h else g.away.color)
-            self.text(d, (home_right, y), home, self.small, DIM if win_a else g.home.color, anchor_right=True)
+            # 終場：整列變暗，只有贏的那隊保留隊色
+            self.text(d, (4, y), away, self.small, DIM if done and not win_a else g.away.color)
+            self.text(d, (home_right, y), home, self.small, DIM if done and not win_h else g.home.color,
+                      anchor_right=True)
             left, sep, right = _split_mid(mid)
             if layout and not sep:
                 sx -= self.tw(mid, self.small) // 2  # 「延賽」這種沒有分隔符號的，以中心對齊
@@ -234,8 +257,8 @@ class Renderer:
             self.text(d, (sx, y), left, self.small, YELLOW if hot == "away" else mid_color, anchor_right=True)
             sw = self.text(d, (sx, y), sep, self.small, mid_color) if sep else 0
             self.text(d, (sx + sw, y), right, self.small, YELLOW if hot == "home" else mid_color)
-            if show:
-                self.text(d, (self.w, y), st, self.small, GREEN if g.state == "live" else DIM, anchor_right=True)
+            if st:
+                self.text(d, (self.w, y), st, self.small, st_color, anchor_right=True)
         return img
 
     @property
@@ -247,30 +270,38 @@ class Renderer:
             return self.race(g, now, tomorrow)
         img, d = self._canvas()
         lc = LEAGUE_COLORS.get(g.league, WHITE)
+        hoops_pre = g.state == "pre" and not g.is_baseball  # 籃球未開打：右邊放大字開打時間，場地移到底列
+        live_bb = g.state == "live" and g.is_baseball
+        stale = g.extra.get("stale", 0)
         # 第一列：聯盟、賽事標籤、場地
         x = 1 + self.text(d, (1, 0), g.league, self.small, lc)
         if g.label:
             x += 4 + self.text(d, (x + 4, 0), g.label, self.small, YELLOW)
-        if g.venue and x + 8 < self.w:
+        if g.venue and not hoops_pre and x + 8 < self.w:
             self.text(d, (self.w - 1, 0), _short_venue(g.venue, self.w - x - 8, self), self.small, DIM, anchor_right=True)
+        if stale:
+            d.rectangle([self.w - 2, 0, self.w - 1, 1], fill=RED)  # 資料太久沒更新
 
         win_a, win_h = _winner(g)
         hot = _scored_side(g, now)
         for row, (t, win, lose, batting, side) in enumerate(
             [
-                (g.away, win_a, win_h, g.state == "live" and g.is_baseball and g.top is True, "away"),
-                (g.home, win_h, win_a, g.state == "live" and g.is_baseball and g.top is False, "home"),
+                (g.away, win_a, win_h, live_bb and g.top is True, "away"),
+                (g.home, win_h, win_a, live_bb and g.top is False, "home"),
             ]
         ):
             y = 14 + row * 17
             name_color = DIM if lose else t.color
             d.rectangle([0, y, 1, y + 14], fill=t.color)
-            self.text(d, (4, y - 1), t.name, self.large, name_color, max_w=66)
+            name_w = self.text(d, (4, y - 1), t.name, self.large, name_color, max_w=56 if hoops_pre else 66)
             if g.state == "pre":
-                if t.pitcher:
-                    self.text(d, (self.w - 1, y + 2), t.pitcher, self.small, YELLOW, max_w=56, anchor_right=True)
+                if t.pitcher:  # 先發投手：右邊黃字，前面放暗色「先發」（放得下才放）
+                    pw = self.text(d, (self.w - 1, y + 2), t.pitcher, self.small, YELLOW, max_w=56, anchor_right=True)
+                    lx = self.w - 1 - pw - 3
+                    if lx - self.tw("先發", self.small) >= 4 + name_w + 3:
+                        self.text(d, (lx, y + 2), "先發", self.small, DIM, anchor_right=True)
             elif t.score is not None:
-                score_color = DIM if lose else WHITE
+                score_color = DIM if lose or stale >= 2 else WHITE
                 if hot == side:  # 剛得分：比分標黃、加外框
                     score_color = YELLOW
                     sw_ = len(str(t.score)) * 12 - 2
@@ -285,25 +316,80 @@ class Renderer:
                     for dy, letter, n in ((2, "H", t.hits), (9, "E", t.errors or 0)):
                         self.mini(d, RHE_X, y + dy, letter, DIM)
                         self.mini(d, RHE_X + 12, y + dy, str(n), num_color, right=True)
+                if live_bb:  # 比賽中：進攻隊旁邊是打者，守備隊旁邊是投手
+                    who = g.batter if batting else g.pitcher_now
+                    wx = 4 + name_w + 4
+                    if who and RHE_X - 3 - wx >= 12:
+                        self.text(d, (wx, y + 2), who, self.small, LIGHT if batting else DIM, max_w=RHE_X - 3 - wx)
+        if hoops_pre:
+            self.digits(d, self.w - 2, 22, g.start.strftime("%H:%M"), 2, YELLOW, right=True)
 
-        # 底列：狀態（明日預告前面加「明日」）
         y = 51
-        status = g.status_text()
-        if tomorrow and g.state == "pre":
-            status = "明日 " + status
-        color = GREEN if g.state == "live" else (YELLOW if g.state == "pre" else DIM)
-        sw = self.text(d, (1, y), status, self.small, color)
-        if g.state == "pre":
-            mins = int((g.start - now).total_seconds() // 60)
-            if 0 < mins < 180 and not tomorrow:
-                hint = f"{mins}分後" if mins < 60 else f"{mins // 60}時{mins % 60:02d}分後"
+        if stale >= 2:
+            self.text(d, (1, y), "資料延遲", self.small, RED)
+        elif live_bb:
+            self._count_row(d, g, y)
+        elif hoops_pre:
+            self._hoops_pre_row(d, g, now, y, tomorrow)
+        elif g.state == "final":
+            self._final_row(d, g, y)
+        else:  # 棒球未開打、籃球比賽中、延賽
+            status = g.status_text()
+            if tomorrow and g.state == "pre":
+                status = "明日 " + status
+            color = GREEN if g.state == "live" else (YELLOW if g.state == "pre" else DIM)
+            self.text(d, (1, y), status, self.small, color)
+            hint = _countdown(g, now) if g.state == "pre" and not tomorrow else ""
+            if hint:
                 self.text(d, (self.w - 1, y), hint, self.small, DIM, anchor_right=True)
-            elif g.away.pitcher or g.home.pitcher:
-                self.text(d, (self.w - 1, y), "先發", self.small, DIM, anchor_right=True)
-        if g.state == "live" and g.is_baseball:
-            self._outs(d, sw + 6, y + 6, g.outs)
-            self._bases(d, self.w - 12, y + 1, g.bases)
         return img
+
+    def _count_row(self, d, g: Game, y: int):
+        """棒球比賽中的底列：7下  B●●○ S●○ O●○  壘包。"""
+        inning = f"{g.inning}{'上' if g.top else '下'}" if g.inning else g.status_text()
+        x = 1 + self.text(d, (1, y), inning, self.small, GREEN) + 4
+        if g.balls is None and g.strikes is None:  # 來源沒有球數：只畫出局燈
+            self._outs(d, x + 2, y + 6, g.outs)
+        else:
+            for letter, n, total, color in (("B", g.balls, 3, GREEN), ("S", g.strikes, 2, YELLOW), ("O", g.outs, 2, RED)):
+                self.mini(d, x, y + 4, letter, DIM)
+                x += 5
+                for i in range(total):
+                    on = i < (n or 0)
+                    d.ellipse([x, y + 4, x + 4, y + 8], fill=color if on else None, outline=color if on else DARK)
+                    x += 6
+                x += 3
+        self._bases(d, self.w - 12, y + 1, g.bases)
+
+    def _hoops_pre_row(self, d, g: Game, now: datetime, y: int, tomorrow: bool):
+        """籃球未開打的底列：場地（明日預告前面加「明日」）＋開打倒數。"""
+        x = 1
+        if tomorrow:
+            x += self.text(d, (x, y), "明日", self.small, YELLOW) + 6
+        hint = "" if tomorrow else _countdown(g, now)
+        room = self.w - x - (self.tw(hint, self.small) + 6 if hint else 0)
+        venue = _short_venue(g.venue, room, self) if g.venue else ""
+        self.text(d, (x, y), venue or ("" if tomorrow else "今日開打"), self.small, DIM)
+        if hint:
+            self.text(d, (self.w - 1, y), hint, self.small, DIM, anchor_right=True)
+
+    def _final_row(self, d, g: Game, y: int):
+        """終場的底列：棒球補勝投 / 敗投，籃球補最後一節比分，放得下才放。"""
+        parts: list[tuple[str, str]] = []
+        status = g.status_text()
+        if g.is_baseball:
+            parts = [(k, v) for k, v in (("勝", g.win_pitcher), ("敗", g.lose_pitcher)) if v]
+        elif g.periods:
+            n = len(g.periods)
+            a, h = g.periods[-1]
+            parts = [(f"Q{n}" if n <= 4 else ("OT" if n == 5 else f"{n - 4}OT"), f"{a}-{h}")]
+            status = "終場"  # 延長幾次已經寫在後面的節次裡
+        x = 1 + self.text(d, (1, y), status, self.small, DIM) + 6
+        for label, value in parts:
+            if x + self.tw(label, self.small) + 4 + self.tw(value, self.small) > self.w:
+                break
+            x += self.text(d, (x, y), label, self.small, DIM) + 4
+            x += self.text(d, (x, y), value, self.small, LIGHT) + 6
 
     def race(self, g: Game, now: datetime, tomorrow: bool = False) -> Image.Image:
         """F1 單場頁：分站（墨西哥站）、賽段、前三名（名次、車手代碼、車隊）、狀態。"""
@@ -411,6 +497,14 @@ class Renderer:
                     c = (28, 28, 28)
                 d.ellipse([x * pitch + 1, y * pitch + 1, x * pitch + pitch - 2, y * pitch + pitch - 2], fill=c)
         return out
+
+
+def _countdown(g: Game, now: datetime) -> str:
+    """開打前 3 小時內：「16分後」「2時59分後」。"""
+    mins = int((g.start - now).total_seconds() // 60)
+    if not 0 < mins < 180:
+        return ""
+    return f"{mins}分後" if mins < 60 else f"{mins // 60}時{mins % 60:02d}分後"
 
 
 def _scored_side(g: Game, now: datetime) -> str | None:

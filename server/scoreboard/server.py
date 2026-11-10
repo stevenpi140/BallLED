@@ -74,7 +74,7 @@ def _pages():
     games = agg.games()
     # 看板每 2 秒就會來抓一次：比賽資料沒變、又在同一分鐘內（開打倒數以分鐘為單位），就沿用上次畫好的頁面
     tomorrow = agg.showing_tomorrow()  # 今天的比賽都結束了：輪播明天的預告
-    clock = playlist.clock_break_ms(cfg, now) > 0  # 每 10 分鐘的時鐘插播
+    clock = playlist.clock_break_ms(cfg, now, _any_live(games)) > 0  # 每 10 分鐘的時鐘插播
     hl = tuple(g.id for g in games if (g.extra.get("scored") or {}).get("at", 0) > now.timestamp() - events.HIGHLIGHT_SECONDS)
     key = (now.strftime("%Y-%m-%d %H:%M"), tomorrow, clock, repr(games), hl)  # hl：得分標黃的時間到了要重畫
     if _cache["key"] != key:
@@ -93,13 +93,17 @@ def _pages():
     return now, games, _cache["pages"]
 
 
+def _any_live(games) -> bool:
+    return any(g.state == "live" for g in games)
+
+
 CLOCK_REFRESH_MS = 250  # 比 1 秒短很多，抓圖本身的延遲才不會讓秒數跳號（舊韌體最快 1 秒）
 
 
 def _hold_ms(p, now) -> int:
     """時鐘插播頁停到插播結束為止（最多 15 秒就回來重抓一次，時鐘的分鐘數才會更新）。"""
     if p.kind == "clock":
-        return min(p.hold_ms, max(1000, playlist.clock_break_ms(cfg, now) or 1000))
+        return min(p.hold_ms, max(1000, playlist.clock_break_ms(cfg, now, _any_live(agg.games())) or 1000))
     return p.hold_ms
 
 
@@ -168,7 +172,7 @@ def _pick(pages, ip: str, id: str | None, after: str | None, page: int, games=()
 
 def _body(p, now) -> bytes:
     if p.clock_msg is not None:  # 時鐘頁：用現在的時間重畫（含秒）
-        return Renderer.rgb565(renderer.idle(now, msg=p.clock_msg))
+        return Renderer.rgb565(renderer.idle(now, msg=playlist.clock_text(p, now)))
     if getattr(p, "_rgb565", None) is None:
         p._rgb565 = Renderer.rgb565(p.image)
     return p._rgb565
@@ -261,7 +265,8 @@ def chime_test():
 def preview_png(page: int, led: bool = True):
     _, _, pages = _pages()
     p = pages[page % len(pages)]
-    img = renderer.idle(datetime.now(cfg.tz), msg=p.clock_msg) if p.clock_msg is not None else p.image
+    now = datetime.now(cfg.tz)
+    img = renderer.idle(now, msg=playlist.clock_text(p, now)) if p.clock_msg is not None else p.image
     if led:
         img = Renderer.led_preview(img)
     buf = BytesIO()
@@ -296,7 +301,7 @@ def api_status():
         "updated_at": agg.updated_at,
         "games": len(games),
         "showing": "tomorrow" if agg.showing_tomorrow() else "today",
-        "clock_break": playlist.clock_break_ms(cfg, datetime.now(cfg.tz)) > 0,  # 正在時鐘插播
+        "clock_break": playlist.clock_break_ms(cfg, datetime.now(cfg.tz), _any_live(games)) > 0,  # 正在時鐘插播
         "board": {**_board, "seconds_ago": round(time.time() - _board["last_seen"], 1)} if _board else None,  # tomorrow = 今天比賽都結束，輪播明日預告
         "pages": len(pages),
         "cycle_seconds": sum(p.hold_ms for p in pages) // 1000,  # 輪播一圈多久，每一場都會在這段時間內出現一次

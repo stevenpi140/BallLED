@@ -33,6 +33,13 @@ def _side(c: dict) -> TeamLine:
     return TeamLine(code=code, name=zh, full=t.get("displayName", ""), color=color, score=to_int(c.get("score")))
 
 
+def _periods(away: dict, home: dict) -> list[tuple[int, int]]:
+    """各節比分：competitors[].linescores[].value"""
+    a = [to_int(x.get("value")) or 0 for x in away.get("linescores") or []]
+    h = [to_int(x.get("value")) or 0 for x in home.get("linescores") or []]
+    return list(zip(a, h))
+
+
 def parse(data: dict, cfg: Config, day: date) -> list[Game]:
     tz = cfg.tz
     games: list[Game] = []
@@ -85,6 +92,7 @@ def parse(data: dict, cfg: Config, day: date) -> list[Game]:
                 label=label,
                 period=to_int(st.get("period")) or None,
                 clock=clock,
+                periods=_periods(sides["away"], sides["home"]),
                 detail=stype.get("shortDetail", ""),
             )
         )

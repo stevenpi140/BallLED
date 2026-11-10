@@ -33,9 +33,10 @@ def demo_games(cfg: Config) -> list[Game]:
     now = datetime.now(cfg.tz).replace(second=0, microsecond=0)
     return [
         Game("MLB", "d1", now - timedelta(hours=2), "live", _mlb(119, 3, 7, 0), _mlb(141, 2, 11, 1),
-             venue="Rogers Centre", label="世界大賽G3", inning=7, top=False, outs=1, bases=(True, False, True)),
+             venue="Rogers Centre", label="世界大賽G3", inning=7, top=False, outs=1, bases=(True, False, True),
+             balls=2, strikes=1, batter="Guerrero", pitcher_now="Yamamoto"),
         Game("NBA", "d2", now - timedelta(hours=1), "live", _nba("GS", 88), _nba("LAL", 91),
-             label="", period=3, clock="05:21"),
+             label="", period=3, clock="05:21", periods=[(28, 30), (32, 31), (28, 30)]),
         Game("CPBL", "d3", now + timedelta(minutes=17), "pre",
              _tw(CPBL_TEAMS, "中信兄弟", pitcher="勝騎士"), _tw(CPBL_TEAMS, "味全龍", pitcher="梅賽德"),
              venue="大巨蛋", label="台灣大賽G7"),

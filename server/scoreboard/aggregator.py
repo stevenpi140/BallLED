@@ -43,6 +43,8 @@ class LeagueState:
 
 
 DONE = ("final", "postponed")
+STALE_DOT = 30  # 比賽進行中的聯盟超過幾秒沒更新成功：畫面亮紅點
+STALE_DIM = 300  # 超過幾秒：比分變暗、顯示「資料延遲」
 
 
 class Aggregator:
@@ -66,9 +68,24 @@ class Aggregator:
         tomorrow = self.showing_tomorrow()
         out = [g for s in self.states for g in (s.tomorrow if tomorrow else s.games)]
         # 固定用開打時間排序，不因比賽狀態改變而重排，這樣輪播一圈每一場都一定會輪到
+        self._mark_stale(tomorrow)
         # 主隊（favorites）的比賽排最前面
         out.sort(key=lambda g: (not self.is_favorite(g), g.start, g.league, g.id))
         return out
+
+    def _mark_stale(self, tomorrow: bool):
+        """比賽進行中的聯盟太久沒更新成功：extra["stale"] = 1（30 秒，畫面亮紅點）/ 2（5 分鐘，比分變暗、顯示資料延遲）。"""
+        now = time.time()
+        for s in self.states:
+            level = 0
+            if not tomorrow and s.last_ok and any(g.state == "live" for g in s.games):
+                age = now - s.last_ok
+                level = 2 if age > STALE_DIM else 1 if age > STALE_DOT else 0
+            for g in s.games:
+                if level:
+                    g.extra["stale"] = level
+                else:
+                    g.extra.pop("stale", None)
 
     def is_favorite(self, g: Game) -> bool:
         return g.race is None and any(self.cfg.favorite(t.code, t.name, t.full) for t in (g.away, g.home))

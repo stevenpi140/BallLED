@@ -75,3 +75,26 @@ def test_favorites_sorted_first():
     out = agg.games()
     assert out[0].home.name == "味全"
     assert [g.start for g in out[1:]] == sorted(g.start for g in out[1:])  # 其餘照開打時間
+
+
+def test_stale_levels_only_for_live_leagues():
+    agg = Aggregator(CFG)
+    games = [g for g in demo_games(CFG) if g.league == "MLB"]
+    st = agg.states[1]
+    assert st.league.key == "mlb"
+    st.games = games
+    for s in agg.states:
+        if s is not st:
+            s.games = []
+    st.last_ok = time.time() - 10
+    agg.games()
+    assert "stale" not in games[0].extra
+    st.last_ok = time.time() - 60
+    agg.games()
+    assert games[0].extra["stale"] == 1
+    st.last_ok = time.time() - 400
+    agg.games()
+    assert games[0].extra["stale"] == 2
+    games[0].state = "final"  # 沒在比賽：不提示
+    agg.games()
+    assert "stale" not in games[0].extra

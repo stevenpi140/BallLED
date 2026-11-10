@@ -108,15 +108,15 @@ def test_clock_break_endpoint(monkeypatch):
 
     with _client(monkeypatch, _no_f1()) as c:
         monkeypatch.setitem(server.cfg.raw, "clock_break", {"enabled": True, "every_minutes": 10, "minutes": 2})
-        monkeypatch.setattr(playlist, "clock_break_ms", lambda cfg, now: 45_000)
+        monkeypatch.setattr(playlist, "clock_break_ms", lambda cfg, now, live=False: 45_000)
         server._cache["key"] = None
         r = c.get("/frame", params={"page": 5})
         assert r.headers["X-Pages"] == "1" and r.headers["X-Hold-Ms"] == "15000"
         assert c.get("/api/status").json()["clock_break"] is True
-        monkeypatch.setattr(playlist, "clock_break_ms", lambda cfg, now: 3_000)
+        monkeypatch.setattr(playlist, "clock_break_ms", lambda cfg, now, live=False: 3_000)
         server._cache["key"] = None
         assert c.get("/frame").headers["X-Hold-Ms"] == "3000"  # 快結束時只停到插播結束
-        monkeypatch.setattr(playlist, "clock_break_ms", lambda cfg, now: 0)
+        monkeypatch.setattr(playlist, "clock_break_ms", lambda cfg, now, live=False: 0)
         assert int(c.get("/frame").headers["X-Pages"]) > 1  # 插播結束回到比賽輪播
 
 
@@ -191,11 +191,11 @@ def test_clock_break_resumes_where_it_left(monkeypatch):
         a = c.get("/frame", params={"after": "ov:0"}).headers["X-Page-Id"]
         b = c.get("/frame", params={"after": a}).headers["X-Page-Id"]
         monkeypatch.setitem(server.cfg.raw, "clock_break", {"enabled": True})
-        monkeypatch.setattr(playlist, "clock_break_ms", lambda cfg, now: 45_000)
+        monkeypatch.setattr(playlist, "clock_break_ms", lambda cfg, now, live=False: 45_000)
         server._cache["key"] = None
         assert c.get("/frame", params={"after": a}).headers["X-Page-Id"] == "clock"
         assert c.get("/frame", params={"after": "clock"}).headers["X-Page-Id"] == "clock"
-        monkeypatch.setattr(playlist, "clock_break_ms", lambda cfg, now: 0)
+        monkeypatch.setattr(playlist, "clock_break_ms", lambda cfg, now, live=False: 0)
         server._cache["key"] = None
         assert c.get("/frame", params={"id": "clock"}).headers["X-Page-Id"] == b  # 插播結束：接著播 a 的下一頁
 

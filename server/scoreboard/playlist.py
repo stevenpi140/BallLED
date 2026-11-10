@@ -63,32 +63,56 @@ def page_id(g: Game) -> str:
     return f"g:{g.league}:{g.id}"
 
 
-def clock_break_ms(cfg: Config, now: datetime) -> int:
+def clock_break_ms(cfg: Config, now: datetime, live: bool = False) -> int:
     """現在在時鐘插播時段內的話，回傳離插播結束還有幾毫秒；不在時段內回傳 0。
 
-    預設每小時的 0、10、20、30、40、50 分開始，各顯示 2 分鐘（x0:00～x1:59）。
+    預設每小時的 0、10、20、30、40、50 分開始，各顯示 2 分鐘（x0:00～x1:59）；
+    live=True（有比賽進行中）時只插播 live_seconds 秒（預設 15 秒），比分才不會被擋太久。
     """
     c = cfg.raw.get("clock_break") or {}
     if not c.get("enabled"):
         return 0
     every = max(1, int(c.get("every_minutes", 10)))
-    length = max(0, min(every, int(c.get("minutes", 2))))
+    length = max(0, min(every, int(c.get("minutes", 2)))) * 60
+    if live:
+        length = max(0, min(length, int(c.get("live_seconds", 15))))
     into = (now.minute % every) * 60 + now.second + now.microsecond / 1e6  # 這個週期開始了幾秒
-    if into >= length * 60:
+    if into >= length:
         return 0
-    return max(1, int((length * 60 - into) * 1000))
+    return max(1, int((length - into) * 1000))
 
 
 def clock_page(r: Renderer, games: list[Game], now: datetime, tomorrow: bool = False) -> Page:
-    """時鐘插播頁：大時鐘＋日期，底列是今天（或明天）比賽的簡短摘要。"""
-    live = sum(g.state == "live" for g in games)
+    """時鐘插播頁：大時鐘＋日期，底列是今天（或明天）比賽的簡短摘要；有比賽進行中時輪流顯示即時比分。"""
+    live = [g for g in games if g.state == "live"]
     if live:
-        msg = f"比賽進行中 {live} 場"
+        msg: str | list[str] = [_score_line(g) for g in live]
     elif games:
         msg = f"{'明日' if tomorrow else '今日'}共 {len(games)} 場比賽"
     else:
         msg = ""
-    return Page("clock", 15000, r.idle(now, msg=msg), clock_msg=msg, id="clock")
+    p = Page("clock", 15000, None, clock_msg=msg, id="clock")  # type: ignore[arg-type]
+    p.image = r.idle(now, msg=clock_text(p, now))
+    return p
+
+
+def _score_line(g: Game) -> str:
+    """時鐘頁底列的一行比分：「道奇 3-2 藍鳥 7下」「墨西 VER L34」。"""
+    if g.race is not None:
+        lead = g.race.drivers[0].code if g.race.drivers else ""
+        return f"{g.race.gp[:2]} {lead} {g.short_status()}".strip()
+    return f"{g.away.name} {g.away.score or 0}-{g.home.score or 0} {g.home.name} {g.short_status()}"
+
+
+CLOCK_MSG_SECONDS = 4  # 時鐘頁底列輪流顯示比分，每行停幾秒
+
+
+def clock_text(p: Page, now: datetime) -> str:
+    """時鐘頁現在要顯示的底列文字（多行時每 4 秒換一行）。"""
+    m = p.clock_msg
+    if isinstance(m, list):
+        return m[int(now.timestamp() // CLOCK_MSG_SECONDS) % len(m)] if m else ""
+    return m or ""
 
 
 def _parse_hm(s: str) -> dtime:

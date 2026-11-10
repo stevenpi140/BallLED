@@ -287,6 +287,8 @@ def parse_rows(rows: list[dict], kind: str, cfg: Config, day: date, now: datetim
                 venue=str(pick(row, "FieldAbbe", "FieldName", "Field", default="")),
                 label=label,
                 detail=str(pick(row, "GameStatusChi", "GameResultName", default="")),
+                win_pitcher=str(pick(row, "WinningPitcherName", default="") or ""),
+                lose_pitcher=str(pick(row, "LoserPitcherName", "LosePitcherName", default="") or ""),
                 extra={"kind": kind, "sno": sno, "source": "official"},
             )
         )
@@ -317,6 +319,8 @@ def apply_live(g: Game, data: dict):
             g.state = state  # type: ignore[assignment]
         if detail.get("GameStatusChi"):
             g.detail = str(detail["GameStatusChi"])
+        g.win_pitcher = str(pick(detail, "WinningPitcherName", default="") or g.win_pitcher)
+        g.lose_pitcher = str(pick(detail, "LoserPitcherName", "LosePitcherName", default="") or g.lose_pitcher)
     if g.state in ("pre", "postponed"):
         g.away.score = g.home.score = None
         return
@@ -350,9 +354,11 @@ def apply_live(g: Game, data: dict):
                                     to_int(x.get("MainEventNo")) or 0, order[id(x)]))
     inning, top, outs = to_int(last.get("InningSeq")), to_int(last.get("VisitingHomeType")) == 1, to_int(last.get("OutCnt"))
     bases = tuple(bool(str(last.get(k) or "").strip()) for k in ("FirstBase", "SecondBase", "ThirdBase"))
+    g.balls, g.strikes = to_int(last.get("BallCnt")), to_int(last.get("StrikeCnt"))
+    g.pitcher_now, g.batter = str(last.get("PitcherName") or ""), str(last.get("HitterName") or "")
     if outs is not None and outs >= 3 and inning:
-        # 三出局：攻守交換中，直接顯示下一個半局
+        # 三出局：攻守交換中，直接顯示下一個半局（球數歸零；打者投手還是上一個半局的，先不顯示）
         inning, top, outs, bases = (inning if top else inning + 1), not top, 0, (False, False, False)
+        g.balls = g.strikes = 0
+        g.pitcher_now = g.batter = ""
     g.inning, g.top, g.outs, g.bases = inning, top, outs, bases  # type: ignore[assignment]
-    g.extra.update(balls=to_int(last.get("BallCnt")), strikes=to_int(last.get("StrikeCnt")),
-                   pitcher=last.get("PitcherName"), batter=last.get("HitterName"))

@@ -28,7 +28,9 @@ def test_mlb_live_and_filters_by_taipei_date():
                         "linescore": {
                             "currentInning": 7, "isTopInning": False, "inningState": "Bottom", "outs": 1,
                             "teams": {"away": {"runs": 3, "hits": 7, "errors": 0}, "home": {"runs": 2, "hits": 5, "errors": 1}},
-                            "offense": {"first": {"id": 1}, "third": {"id": 2}},
+                            "offense": {"first": {"id": 1}, "third": {"id": 2}, "batter": {"fullName": "Vladimir Guerrero Jr."}},
+                            "defense": {"pitcher": {"fullName": "Yoshinobu Yamamoto"}},
+                            "balls": 2, "strikes": 1,
                         },
                         "venue": {"name": "Rogers Centre"},
                     },
@@ -51,6 +53,19 @@ def test_mlb_live_and_filters_by_taipei_date():
     assert g.bases == (True, False, True) and g.outs == 1
     assert g.label == "世界大賽G3"
     assert (g.away.hits, g.away.errors, g.home.hits, g.home.errors) == (7, 0, 5, 1)
+    assert (g.balls, g.strikes, g.batter, g.pitcher_now) == (2, 1, "Guerrero", "Yamamoto")
+
+
+def test_mlb_final_decisions():
+    data = {"dates": [{"games": [{
+        "gamePk": 4, "gameDate": "2026-10-26T00:00:00Z",
+        "status": {"abstractGameState": "Final"},
+        "teams": {"away": {"team": {"id": 119}, "score": 5}, "home": {"team": {"id": 141}, "score": 2}},
+        "linescore": {"currentInning": 9},
+        "decisions": {"winner": {"fullName": "Shohei Ohtani"}, "loser": {"fullName": "Kevin Gausman"}},
+    }]}]}
+    g = mlb.parse(data, CFG, DAY)[0]
+    assert (g.win_pitcher, g.lose_pitcher, g.balls) == ("Ohtani", "Gausman", None)
 
 
 def test_mlb_end_of_inning_shows_next_half():
@@ -62,6 +77,7 @@ def test_mlb_end_of_inning_shows_next_half():
     }]}]}
     g = mlb.parse(data, CFG, DAY)[0]
     assert g.status_text() == "5局上"
+    assert (g.outs, g.balls, g.strikes, g.batter) == (0, 0, 0, "")  # 攻守交換：歸零、不顯示上一個打者
 
 
 def test_nba_espn():
@@ -74,8 +90,10 @@ def test_nba_espn():
                     {
                         "status": {"period": 3, "displayClock": "5:21", "type": {"state": "in", "name": "STATUS_IN_PROGRESS"}},
                         "competitors": [
-                            {"homeAway": "home", "score": "91", "team": {"abbreviation": "LAL"}},
-                            {"homeAway": "away", "score": "88", "team": {"abbreviation": "GS"}},
+                            {"homeAway": "home", "score": "91", "team": {"abbreviation": "LAL"},
+                             "linescores": [{"value": 30}, {"value": 31}, {"value": 30}]},
+                            {"homeAway": "away", "score": "88", "team": {"abbreviation": "GS"},
+                             "linescores": [{"value": 28}, {"value": 32}, {"value": 28}]},
                         ],
                     }
                 ],
@@ -85,6 +103,7 @@ def test_nba_espn():
     g = nba.parse(data, CFG, DAY)[0]
     assert (g.away.code, g.away.name, g.away.score) == ("GSW", "勇士", 88)
     assert g.status_text() == "Q3 5:21"
+    assert g.periods == [(28, 30), (32, 31), (28, 30)]
 
 
 def test_cpbl_rows():
@@ -177,7 +196,7 @@ def test_cpbl_getlive_live_count_from_livelog():
     assert g.state == "live" and g.status_text() == "2局上"
     assert (g.away.score, g.away.hits, g.home.errors) == (2, 4, 1)
     assert g.outs == 1 and g.bases == (True, False, True)
-    assert g.extra["balls"] == 2 and g.extra["batter"] == "許基宏"
+    assert g.balls == 2 and g.batter == "許基宏"
     # 最後一筆是三出局：直接顯示下一個半局
     cpbl.apply_live(g, _box(2, "比賽中", board, [{"InningSeq": 2, "VisitingHomeType": "1", "MainEventNo": "40",
                                                  "OutCnt": 3, "FirstBase": "x"}]))

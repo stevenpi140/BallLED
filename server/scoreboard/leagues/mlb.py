@@ -28,11 +28,20 @@ class MLB:
                 "sportId": 1,
                 "startDate": us[0].isoformat(),
                 "endDate": us[-1].isoformat(),
-                "hydrate": "linescore,probablePitcher,venue",
+                "hydrate": "linescore,probablePitcher,venue,decisions",
             },
         )
         r.raise_for_status()
         return parse(r.json(), cfg, day)
+
+
+NAME_SUFFIXES = {"Jr.", "Jr", "Sr.", "Sr", "II", "III", "IV"}
+
+
+def last_name(full: str) -> str:
+    """「Shohei Ohtani」→「Ohtani」；「Vladimir Guerrero Jr.」→「Guerrero」。"""
+    parts = [p for p in (full or "").split() if p not in NAME_SUFFIXES]
+    return parts[-1] if parts else ""
 
 
 def _side(t: dict) -> TeamLine:
@@ -81,10 +90,13 @@ def parse(data: dict, cfg: Config, day: date) -> list[Game]:
             inning_state = ls.get("inningState", "")
             top = ls.get("isTopInning")
             # 局間攻守交換時，直接顯示即將開始的半局
+            between = state == "live" and inning_state in ("Middle", "End")
             if state == "live" and inning_state == "Middle":
                 top = False
             elif state == "live" and inning_state == "End" and inning:
                 inning, top = inning + 1, True
+            defense = ls.get("defense") or {}
+            dec = g.get("decisions") or {}
             away, home = _side(g["teams"]["away"]), _side(g["teams"]["home"])
             if state in ("live", "final"):
                 for line, key in ((away, "away"), (home, "home")):
@@ -102,7 +114,13 @@ def parse(data: dict, cfg: Config, day: date) -> list[Game]:
                     label=label,
                     inning=inning,
                     top=top,
-                    outs=to_int(ls.get("outs")),
+                    outs=0 if between else to_int(ls.get("outs")),
+                    balls=None if state != "live" else (0 if between else to_int(ls.get("balls"))),
+                    strikes=None if state != "live" else (0 if between else to_int(ls.get("strikes"))),
+                    batter="" if state != "live" or between else last_name((offense.get("batter") or {}).get("fullName", "")),
+                    pitcher_now="" if state != "live" or between else last_name((defense.get("pitcher") or {}).get("fullName", "")),
+                    win_pitcher=last_name((dec.get("winner") or {}).get("fullName", "")) if state == "final" else "",
+                    lose_pitcher=last_name((dec.get("loser") or {}).get("fullName", "")) if state == "final" else "",
                     bases=(bool(offense.get("first")), bool(offense.get("second")), bool(offense.get("third")))
                     if state == "live"
                     else None,
