@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import socket
@@ -59,6 +60,7 @@ marquee = Marquee(cfg, chime, renderer)
 agg.on_win = marquee.celebrate  # 主隊贏球：看板跑慶祝動畫
 log = logging.getLogger("scoreboard")
 MDNS_TYPE = "_ballled._tcp.local."
+MDNS_CHECK_SECONDS = 15  # 每隔多久看一次電腦的 IP 有沒有變（換 WiFi、路由器重開）
 
 
 def _lan_ip() -> str:
@@ -71,7 +73,7 @@ def _lan_ip() -> str:
             return "127.0.0.1"
 
 
-async def _mdns_start():
+async def _mdns_start(ip: str):
     """在區網廣播「BallLED 伺服器在這裡」，看板不用手動輸入伺服器網址。沒裝 zeroconf 就略過。"""
     port = int(os.environ.get("SCOREBOARD_PORT", "8080"))
     try:
@@ -80,7 +82,6 @@ async def _mdns_start():
     except ImportError:
         log.info("沒有安裝 zeroconf，看板要手動輸入伺服器網址（pip install zeroconf）")
         return None
-    ip = _lan_ip()
     # 名稱不用電腦的主機名稱（不把電腦名字廣播出去）；同一個區網有兩台伺服器時 zeroconf 會自動改名
     info = ServiceInfo(MDNS_TYPE, f"BallLED.{MDNS_TYPE}", addresses=[socket.inet_aton(ip)], port=port,
                        properties={"path": "/frame"}, server=f"ballled-{ip.replace('.', '-')}.local.")
@@ -94,18 +95,45 @@ async def _mdns_start():
     return zc, info
 
 
+async def _mdns_stop(mdns) -> None:
+    if not mdns:
+        return
+    zc, info = mdns
+    try:
+        await zc.async_unregister_service(info)
+    except Exception:  # 舊網路已經斷了，送不出「服務結束」也沒關係
+        pass
+    try:
+        await zc.async_close()
+    except Exception:
+        pass
+
+
+async def _mdns_watch():
+    """持續廣播目前的 IP。電腦換 IP 時重新廣播，不然看板會一直被帶去舊的位址（NO SERVER）。"""
+    mdns, ip = None, ""
+    try:
+        while True:
+            now = _lan_ip()
+            if now != ip and now != "127.0.0.1":  # 127.0.0.1 = 暫時沒有網路，等網路回來再說
+                if ip:
+                    log.info("電腦的 IP 變了：%s → %s，重新廣播", ip, now)
+                old, mdns = mdns, None
+                await _mdns_stop(old)  # 連線綁在舊的網卡位址上，要整個重開
+                mdns, ip = await _mdns_start(now), now
+            await asyncio.sleep(MDNS_CHECK_SECONDS)
+    finally:
+        await _mdns_stop(mdns)
+
+
 @asynccontextmanager
 async def lifespan(_app):
     agg.start()
-    mdns = await _mdns_start() if os.environ.get("SCOREBOARD_MDNS", "1") != "0" else None
+    watch = asyncio.create_task(_mdns_watch()) if os.environ.get("SCOREBOARD_MDNS", "1") != "0" else None
     yield
-    if mdns:
-        zc, info = mdns
-        try:
-            await zc.async_unregister_service(info)
-            await zc.async_close()
-        except Exception:
-            pass
+    if watch:
+        watch.cancel()
+        await asyncio.gather(watch, return_exceptions=True)
 
 
 app = FastAPI(title="Scoreboard", lifespan=lifespan)
