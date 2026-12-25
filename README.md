@@ -337,6 +337,6 @@ cd server && python -m pytest -q
 | 開機時序列埠印出 `fallback to single buffer` | 一般 ESP32 的記憶體不夠開雙緩衝，已經自動改用單緩衝，換頁時可能會稍微閃一下，不影響使用 |
 | 開機全黑或花屏 | 打開 `config.h` 的 `PANEL_DRIVER_FM6126A` |
 | 顏色或左右錯位 | 切換 `PANEL_CLKPHASE` |
-| 面板顯示 `NO SERVER` | 確認伺服器網址、電腦防火牆有開 8080 埠，以及 ESP32 和伺服器在同一個網段 |
+| 面板顯示 `NO SERVER` | 看板會自己處理：斷線滿 1 分鐘重連 WiFi（顯示 `WiFi RETRY`），之後每 5 分鐘再試，滿 10 分鐘自動重開機一次。還是不行就確認伺服器網址、電腦防火牆有開 8080 埠，以及 ESP32 和伺服器在同一個網段 |
 | 某聯盟沒有資料 | 開 `/api/status` 看錯誤訊息，再跑 `python -m scoreboard probe <聯盟>` |
 | 隊名縮寫不對 | 在 `config.yaml` 的 `aliases` 裡覆寫，或修改 `scoreboard/teams.py` |

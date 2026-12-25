@@ -29,6 +29,14 @@
 // 連續失敗幾次才顯示錯誤畫面（避免偶發斷線就閃錯誤）
 #define FAILS_BEFORE_ERROR 3
 
+// 斷線自救：WiFi 顯示已連線、其實不通時自動處理（main.cpp 的 recoverNetwork）
+#define WIFI_RETRY_FIRST_MS 60000       // 斷線滿 1 分鐘：重連 WiFi
+#define WIFI_RETRY_INTERVAL_MS 300000   // 之後每 5 分鐘再重連一次
+#define OUTAGE_REBOOT_MS 600000         // 連著 WiFi 卻不通滿 10 分鐘：重開機（每次斷線最多一次）
+
+// WiFi 發射功率：19.5 dBm 是最大值。2026/12/25 試過降到 11 和 5 dBm，連線沒有比較穩
+#define WIFI_TX_POWER WIFI_POWER_19_5dBm
+
 // ===== 按鈕 =====
 // 開機後 2 秒內按住 BOOT 鍵 = 清除 WiFi 設定、重新進入設定頁（接電之前就按著會進入燒錄模式）
 #define PIN_BTN_RESET 0

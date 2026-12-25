@@ -9,6 +9,7 @@
 #include <Preferences.h>
 #include <WiFi.h>
 #include <WiFiManager.h>
+#include <esp_wifi.h>
 
 #include "chime.h"
 #include "config.h"
@@ -33,6 +34,14 @@ static char shownId[64] = "";   // 目前顯示中的頁面編號（伺服器的
 static char frameVer[16] = "";  // 目前畫面的版本（X-Frame-Ver），重抓時帶上，畫面沒變伺服器就回 304
 static uint8_t brightness = 128;
 static uint32_t lastDiscover = 0;  // 上次在區網找伺服器的時間
+
+// 斷線自救：WiFi 有時會「顯示已連線、其實不通」，這時只重試伺服器沒有用，要重連 WiFi 或重開機
+static bool outage = false;         // 正在斷線中（從第一次抓不到畫面或 WiFi 斷掉算起，抓到畫面才結束）
+static uint32_t outageStart = 0;    // 這次斷線開始的時間
+static uint32_t deadSince = 0;      // 從何時起「WiFi 顯示已連線卻不通」；WiFi 真的斷掉時重新計時
+static uint32_t lastWifiRetry = 0;  // 這次斷線中，上次重連 WiFi 的時間
+static int wifiRetries = 0;         // 這次斷線中，已經重連 WiFi 幾次
+static bool everOnline = false;     // 這次開機後抓到過畫面
 
 // 整點跑馬燈：伺服器在畫面回應標頭告訴看板「還有幾毫秒要跑」，時間到再下載長圖、在看板上自己捲動
 static String marqueePendingId;  // 等待中的跑馬燈編號
@@ -116,7 +125,33 @@ static void saveSettings() {
   prefs.end();
 }
 
+// 全收模式（promiscuous）收到的封包不用處理，正常連線的資料照樣走原本的路
+static void ignorePacket(void *, wifi_promiscuous_pkt_type_t) {}
+
+// WiFi 每次啟動（連線、開設定頁、重連）功率都會回到預設值，所以在啟動事件裡設定。
+// 全收模式一定要開：2026/12/25 在這塊板子上實測，一般模式常漏掉路由器單獨傳給它的封包（抓伺服器資料 240 次只成功
+// 13 次），全收模式 90 次全部成功。換 MAC、省電、頻寬、b/g/n、功率都沒用，換 Arduino-ESP32 3.x（IDF 5.5）的
+// 驅動程式也一樣（一般 0/50、全收 50/50），所以多半是這顆晶片的位址過濾有問題。要一直開著，開一下再關沒有用
+static void applyWifiRadio(arduino_event_id_t event) {
+  bool ok = WiFi.setTxPower(WIFI_TX_POWER);
+  wifi_ps_type_t ps = WIFI_PS_NONE;
+  esp_wifi_set_ps(WIFI_PS_NONE);
+  esp_wifi_get_ps(&ps);
+  wifi_promiscuous_filter_t filter = {WIFI_PROMIS_FILTER_MASK_MGMT | WIFI_PROMIS_FILTER_MASK_DATA};
+  esp_wifi_set_promiscuous_filter(&filter);
+  esp_wifi_set_promiscuous_rx_cb(ignorePacket);
+  esp_wifi_set_promiscuous(true);
+  bool rxAll = false;
+  esp_wifi_get_promiscuous(&rxAll);
+  Serial.printf("WiFi radio: %s tx=%.2f dBm (%s) sleep=%s rxall=%s\n", event == ARDUINO_EVENT_WIFI_AP_START ? "AP" : "STA",
+                WiFi.getTxPower() / 4.0f, ok ? "ok" : "failed", ps == WIFI_PS_NONE ? "off" : "on", rxAll ? "on" : "off");
+}
+
 static void setupWifi() {
+  WiFi.setSleep(false);  // 關掉 WiFi 省電模式，抓畫面和無線更新都比較穩（要在 WiFi 啟動前就設好）
+  WiFi.onEvent(applyWifiRadio, ARDUINO_EVENT_WIFI_STA_START);
+  WiFi.onEvent(applyWifiRadio, ARDUINO_EVENT_WIFI_AP_START);
+  WiFi.onEvent(applyWifiRadio, ARDUINO_EVENT_WIFI_STA_CONNECTED);
   WiFiManager wm;
   pinMode(PIN_BTN_RESET, INPUT_PULLUP);
   // 開機後 2 秒內按住 BOOT = 清除 WiFi 設定。
@@ -135,6 +170,9 @@ static void setupWifi() {
   bool shouldSave = false;
   wm.setSaveParamsCallback([&]() { shouldSave = true; });
   wm.setConfigPortalTimeout(300);
+  // 連不上先多試幾次再進設定頁，避免一次失敗就卡在設定頁 5 分鐘
+  wm.setConnectTimeout(10);
+  wm.setConnectRetries(6);
 
   char apName[32];
   snprintf(apName, sizeof(apName), "Scoreboard-%04X", (uint16_t)(ESP.getEfuseMac() & 0xFFFF));
@@ -396,11 +434,51 @@ static FetchResult fetchFrame(bool refresh, uint32_t &holdMs, bool &moved) {
   return code == 304 ? FETCH_SAME : FETCH_NEW;
 }
 
+static void markOutage() {
+  if (outage) return;
+  outage = true;
+  outageStart = deadSince = millis();
+  wifiRetries = 0;
+}
+
+// 斷線自救：斷線滿 1 分鐘重連 WiFi，之後每 5 分鐘再試一次；連著 WiFi 卻不通滿 10 分鐘就重開機。
+// 有動作時回傳 true（呼叫端重新跑一次 loop）。
+static bool recoverNetwork() {
+  if (!outage) return false;
+  uint32_t down = millis() - outageStart;
+
+  // 重開機只在「WiFi 顯示已連線卻不通」時做：WiFi 真的斷掉（例如路由器重開）時繼續重連就好，
+  // 重開機反而會卡在 WiFi 設定頁。這次開機抓到過畫面才重開，伺服器電腦整晚關機時就不會一直重開。
+  if (everOnline && millis() - deadSince >= OUTAGE_REBOOT_MS && WiFi.status() == WL_CONNECTED) {
+    Serial.println("outage: rebooting");
+    showText("NO SERVER", "rebooting...", 0xF800);
+    delay(2000);
+    ESP.restart();
+  }
+
+  bool due = wifiRetries == 0 ? down >= WIFI_RETRY_FIRST_MS : millis() - lastWifiRetry >= WIFI_RETRY_INTERVAL_MS;
+  if (!due) return false;
+  wifiRetries++;
+  Serial.printf("outage: %lu s, reconnecting WiFi (#%d, status %d, RSSI %d)\n", (unsigned long)(down / 1000), wifiRetries,
+                (int)WiFi.status(), (int)WiFi.RSSI());
+  showText("WiFi RETRY", "reconnecting", 0x07FF);
+  WiFi.disconnect();  // 只斷線，不清除存好的 WiFi 帳密
+  // 等狀態真的變成斷線再連：begin() 看到還是「已連線」就不會重連
+  for (uint32_t t0 = millis(); millis() - t0 < 2000 && WiFi.status() == WL_CONNECTED;) delay(50);
+  WiFi.begin();  // 用存好的帳密重連，並重新取得 IP
+  for (uint32_t t0 = millis(); millis() - t0 < 15000 && WiFi.status() != WL_CONNECTED;) delay(100);
+  Serial.printf("outage: WiFi status %d, IP %s\n", (int)WiFi.status(), WiFi.localIP().toString().c_str());
+  lastWifiRetry = millis();
+  holdUntil = 0;  // 馬上試著抓畫面
+  return true;
+}
+
 // 抓完之後更新畫面與斷線紅點
 static void afterFetch(FetchResult r) {
   bool wasOffline = offline;
   if (r == FETCH_FAIL) {
     offline = true;
+    markOutage();
     if (++fails >= FAILS_BEFORE_ERROR) {
       // 連不到：每 30 秒在區網重找一次伺服器（伺服器換了 IP、或一開始就沒設定網址）
       if (lastDiscover == 0 || millis() - lastDiscover >= DISCOVER_INTERVAL_MS) {
@@ -411,7 +489,9 @@ static void afterFetch(FetchResult r) {
           return;
         }
       }
-      showText("NO SERVER", serverUrl[0] ? serverUrl : "not found on LAN", 0xF800);
+      // 面板一行只有 21 個字，去掉 http:// 才看得到完整的 IP 和埠號
+      const char *shownUrl = strncmp(serverUrl, "http://", 7) == 0 ? serverUrl + 7 : serverUrl;
+      showText("NO SERVER", serverUrl[0] ? shownUrl : "not found on LAN", 0xF800);
     } else if (!wasOffline && rx != frame) {
       drawFrame();  // frame[] 沒被寫壞：重畫目前畫面，加上紅點
     }
@@ -419,6 +499,8 @@ static void afterFetch(FetchResult r) {
   }
   fails = 0;
   offline = false;
+  outage = false;
+  everOnline = true;
   if (r == FETCH_NEW || wasOffline) drawFrame();
 }
 
@@ -442,7 +524,6 @@ void setup() {
   showText("SCOREBOARD", "booting...");
   loadSettings();
   setupWifi();
-  WiFi.setSleep(false);  // 關掉 WiFi 省電模式，抓畫面和無線更新都比較穩
   setupOta();
   if (!serverUrl[0]) {  // 沒設定伺服器網址：在區網自動尋找
     showText("FIND SERVER", "searching LAN...", 0x07FF);
@@ -487,7 +568,11 @@ void loop() {
     return;
   }
 
+  if (recoverNetwork()) return;
+
   if (WiFi.status() != WL_CONNECTED) {
+    markOutage();
+    deadSince = millis();  // 等 WiFi 回來再重新計時，才不會一連上就馬上重開機
     showText("WiFi LOST", "reconnecting");
     WiFi.reconnect();
     holdUntil = millis() + 5000;
