@@ -79,6 +79,6 @@ def test_tomorrow_pages_say_tomorrow():
     pages = playlist.build(R, CFG, games, now, tomorrow=True)
     today_pages = playlist.build(R, CFG, games, now, tomorrow=False)
     assert [p.kind for p in pages] == [p.kind for p in today_pages]
-    # 總覽頁標題（第一列）和單場頁底列都和「今日」版本不同
+    # 總覽頁標題（第一列）和單場頁右邊的狀態面板都和「今日」版本不同
     assert pages[0].image.crop((0, 0, 128, 12)).tobytes() != today_pages[0].image.crop((0, 0, 128, 12)).tobytes()
-    assert pages[1].image.crop((0, 51, 128, 64)).tobytes() != today_pages[1].image.crop((0, 51, 128, 64)).tobytes()
+    assert pages[1].image.crop((88, 13, 128, 50)).tobytes() != today_pages[1].image.crop((88, 13, 128, 50)).tobytes()

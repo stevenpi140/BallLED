@@ -32,7 +32,7 @@
   .now b { color: var(--text); font-weight: 600; }
   .pin-tag { color: var(--accent); }
   .ctrl { display: grid; grid-template-columns: 1fr 1.3fr 1fr; gap: 8px; }
-  .tools { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 8px; }
+  .tools { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 8px; }
   button {
     appearance: none; border: 1px solid var(--line); background: var(--btn); color: var(--text);
     border-radius: 10px; padding: 12px 6px; font: inherit; cursor: pointer; min-height: 48px;
@@ -149,6 +149,10 @@
       <button id="chime">🔔 報時</button>
       <button id="marquee">✨ 跑馬燈</button>
       <button id="celebrate">🎉 慶祝</button>
+      <button id="homerun">⚾ 全壘打</button>
+      <button id="walkoff">🔥 絕殺</button>
+      <button id="saytest">📣 播報</button>
+      <button id="morning">☀️ 早安戰報</button>
     </div>
 
     <h2>亮度與勿擾</h2>
@@ -229,6 +233,30 @@
       <p class="hint">{team} 換成隊名，{score} 換成比分（贏的在前）。需要先設定主隊。</p>
     </div>
 
+    <h2>動畫</h2>
+    <div class="card">
+      <div class="row"><label for="sTrans" style="min-width:0">換頁滑動、數字滾動</label><span class="grow"></span><label class="switch"><input type="checkbox" id="sTrans"><span></span></label></div>
+      <div class="row"><label for="sClips" style="min-width:0">全壘打、絕殺動畫</label><span class="grow"></span>
+        <select id="sClips" style="width:auto"><option value="favorites">只有主隊</option><option value="all">所有比賽</option><option value="off">關掉</option></select></div>
+      <p class="hint">全壘打只有 MLB 和中職官網的資料看得出來。</p>
+    </div>
+
+    <h2>語音播報（喇叭）</h2>
+    <div class="card">
+      <div class="row"><label for="sSay" style="min-width:0">主隊得分、終場播報</label><span class="grow"></span><label class="switch"><input type="checkbox" id="sSay"><span></span></label></div>
+      <div class="row"><label for="sMorning" style="min-width:0">早安戰報</label><input type="time" id="sMorningTime" aria-label="早安戰報時間"><span class="grow"></span><label class="switch"><input type="checkbox" id="sMorning"><span></span></label></div>
+      <div class="row"><label for="sVoice">聲音</label><select id="sVoice"></select></div>
+      <div class="row"><label for="sSayVol">音量</label><input class="grow" type="range" id="sSayVol" min="0" max="100"><span class="val" id="sSayVolVal"></span></div>
+      <p class="hint">夜間時段（上面「亮度」設定的時間）和勿擾時不出聲。</p>
+    </div>
+
+    <h2>室內溫濕度</h2>
+    <div class="card">
+      <div class="row"><label for="sClimate" style="min-width:0">顯示在時鐘頁</label><span class="grow"></span><label class="switch"><input type="checkbox" id="sClimate"><span></span></label></div>
+      <div class="row" id="roomRow"><label for="sRoom" style="min-width:0">現在實際溫度</label><input type="number" id="sRoom" step="0.1" min="-20" max="60"><small>°C</small><span class="grow"></span><small id="sOffset"></small></div>
+      <p class="hint" id="climateHint"></p>
+    </div>
+
     <h2>整點報時（喇叭）</h2>
     <div class="card">
       <div class="row"><label>開啟</label><span class="grow"></span><label class="switch"><input type="checkbox" id="sChime"><span></span></label></div>
@@ -295,6 +323,7 @@ function render(s) {
   $("nowInfo").innerHTML =
     (dnd ? `<span class="pin-tag">🌙 勿擾中，看板全黑</span>` : `<span>目前：<b>${esc(cur.title || cur.id || "—")}</b></span>`) +
     (cur.live && !dnd ? `<span class="live">● 比賽中</span>` : "") +
+    (s.climate ? `<span>室內 ${s.climate.temp}°C${s.climate.humidity == null ? "" : ` ${s.climate.humidity}%`}</span>` : "") +
     (s.showing === "tomorrow" ? `<span>明日預告</span>` : "") +
     (s.pin ? `<span class="pin-tag">📌 已固定，${Math.ceil(s.pin_left / 60)} 分鐘後自動恢復輪播</span>` : "");
   $("pin").textContent = s.pin ? "📌 取消固定" : "📌 固定這頁";
@@ -366,6 +395,10 @@ $("refresh").onclick = () => post("/api/refresh", "已重抓所有聯盟");
 $("chime").onclick = () => post("/api/chime/test", "看板幾秒內會播放");
 $("marquee").onclick = () => post("/api/marquee/test", "看板幾秒內會跑一次");
 $("celebrate").onclick = () => post("/api/celebrate/test", "看板幾秒內會放慶祝動畫");
+$("homerun").onclick = () => post("/api/clip/test?kind=homerun", "看板幾秒內會播放");
+$("saytest").onclick = () => post("/api/announce/test?kind=score", "看板幾秒內會講話");
+$("morning").onclick = () => post("/api/announce/test?kind=morning", (j) => j.text || "看板幾秒內會講話");
+$("walkoff").onclick = () => post("/api/clip/test?kind=walkoff", "看板幾秒內會播放");
 $("pages").onclick = (e) => {
   const el = e.target.closest(".page");
   if (el) post(`/api/remote/goto?id=${encodeURIComponent(el.dataset.id)}`, "看板 2 秒內會切過去");
@@ -463,6 +496,22 @@ function renderSettings() {
   $("sClockMin").value = v.clock_break.minutes;
   $("sMarquee").checked = v.marquee.enabled; $("sMarqueeText").value = v.marquee.text;
   $("sCelebrate").checked = v.celebrate.enabled; $("sCelebrateText").value = v.celebrate.text;
+  const an = v.announce;
+  $("sSay").checked = an.enabled; $("sMorning").checked = an.morning.enabled; $("sMorningTime").value = an.morning.time;
+  $("sVoice").innerHTML = Object.entries(meta.voices).map(([k, name]) => `<option value="${esc(k)}">${esc(name)}</option>`).join("");
+  $("sVoice").value = an.voice;
+  $("sSayVol").value = an.volume; $("sSayVolVal").textContent = an.volume;
+  $("sTrans").checked = v.animation.transition; $("sClips").value = v.animation.clips;
+  $("sClimate").checked = v.climate.enabled;
+  const raw = meta.climate ? meta.climate.raw_temp : null;
+  const ha = !!meta.climate && meta.climate.source === "ha";
+  $("roomRow").hidden = ha;
+  $("sRoom").disabled = raw == null;
+  $("sRoom").value = raw == null ? "" : (raw + v.climate.offset).toFixed(1);
+  $("sOffset").textContent = `校正 ${v.climate.offset > 0 ? "+" : ""}${v.climate.offset}`;
+  $("climateHint").textContent = ha ? `正在用 Home Assistant 的讀數：${meta.climate.temp}°C。看板上的感測器會自動跟著校正。`
+    : raw == null ? "還沒收到看板的溫度（要更新韌體，而且驅動板上要有感測器）。"
+    : `感測器讀到 ${raw}°C。它在面板背後，會被烤熱；拿一支溫度計，把看到的溫度填進來就會自動校正。`;
   $("sChime").checked = v.chime.enabled;
   $("sVolume").value = v.chime.volume; $("sVolumeVal").textContent = v.chime.volume;
   markDirty();
@@ -534,6 +583,17 @@ bind("sMarquee", (t) => draft.marquee.enabled = t.checked, "change");
 bind("sMarqueeText", (t) => draft.marquee.text = t.value, "change");
 bind("sCelebrate", (t) => draft.celebrate.enabled = t.checked, "change");
 bind("sCelebrateText", (t) => draft.celebrate.text = t.value, "change");
+bind("sSay", (t) => draft.announce.enabled = t.checked, "change");
+bind("sMorning", (t) => draft.announce.morning.enabled = t.checked, "change");
+bind("sMorningTime", (t) => { if (t.value) draft.announce.morning.time = t.value; }, "change");
+bind("sVoice", (t) => draft.announce.voice = t.value, "change");
+bind("sSayVol", (t) => draft.announce.volume = +t.value);
+bind("sTrans", (t) => draft.animation.transition = t.checked, "change");
+bind("sClips", (t) => draft.animation.clips = t.value, "change");
+bind("sClimate", (t) => draft.climate.enabled = t.checked, "change");
+bind("sRoom", (t) => {
+  if (t.value !== "" && meta.climate) draft.climate.offset = Math.round((+t.value - meta.climate.raw_temp) * 10) / 10;
+}, "change");
 bind("sChime", (t) => draft.chime.enabled = t.checked, "change");
 bind("sVolume", (t) => draft.chime.volume = +t.value);
 

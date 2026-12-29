@@ -136,8 +136,81 @@ static void playTask(void *) {
   vTaskDelete(nullptr);
 }
 
+// ---------- 語音播報 ----------
+
+static String sayId, saidId;  // 等著播的、已經播過的編號
+static int sayVolume = 80;
+static String sayUrl;
+
+void sayOnHeaders(const String &id, int vol) {
+  if (vol >= 0) sayVolume = constrain(vol, 0, 100);
+  if (id.length() && id != saidId) sayId = id;
+}
+
+static void sayPlay(const int16_t *s, size_t n) {
+  vTaskPrioritySet(nullptr, 3);  // 播放時和報時一樣優先，抓畫面時聲音才不會斷
+  digitalWrite(PIN_AUDIO_PA, HIGH);
+  vTaskDelay(pdMS_TO_TICKS(30));
+  static int16_t out[512];  // 24kHz 補成 48kHz：每個樣本出兩個 frame，中間那個取平均
+  for (size_t i = 0; i < n;) {
+    size_t m = min((size_t)128, n - i);
+    for (size_t k = 0; k < m; k++) {
+      int16_t a = s[i + k], b = i + k + 1 < n ? s[i + k + 1] : a;
+      out[4 * k] = out[4 * k + 1] = a;
+      out[4 * k + 2] = out[4 * k + 3] = ((int)a + b) / 2;
+    }
+    size_t written;
+    i2s_write(PORT, out, m * 8, &written, portMAX_DELAY);
+    i += m;
+  }
+  vTaskDelay(pdMS_TO_TICKS(250));
+  i2s_zero_dma_buffer(PORT);
+  digitalWrite(PIN_AUDIO_PA, LOW);
+}
+
+static void sayTask(void *) {
+  {
+    HTTPClient http;
+    uint8_t *buf = nullptr;
+    int size = 0;
+    size_t got = 0;
+    if (http.begin(sayUrl)) {
+      http.setConnectTimeout(3000);
+      http.setTimeout(8000);
+      int code = http.GET();
+      size = http.getSize();
+      if (code == 200 && size > 0 && size <= CHIME_MAX_BYTES && (buf = (uint8_t *)ps_malloc(size))) {
+        WiFiClient *stream = http.getStreamPtr();
+        for (uint32_t t0 = millis(); got < (size_t)size && millis() - t0 < 20000;) {
+          size_t avail = stream->available();
+          if (avail) {
+            got += stream->readBytes(buf + got, min(avail, (size_t)size - got));
+          } else {
+            vTaskDelay(1);
+          }
+        }
+      }
+      http.end();
+      Serial.printf("say: %d, %u/%d bytes\n", code, (unsigned)got, size);
+    }
+    if (buf && got == (size_t)size) sayPlay((int16_t *)buf, size / 2);
+    free(buf);
+  }  // 大括號：刪除工作之前，先讓 HTTPClient 釋放記憶體
+  playing = false;
+  vTaskDelete(nullptr);
+}
+
 void chimeLoop(const char *serverUrl) {
   if (!ready || playing) return;
+  if (sayId.length()) {
+    saidId = sayId;
+    sayUrl = String(serverUrl) + "/say.pcm?id=" + sayId;
+    sayId = "";
+    codec.setVolume(sayVolume);
+    playing = true;  // 播報完才輪到整點報時
+    if (xTaskCreatePinnedToCore(sayTask, "say", 8192, nullptr, 1, nullptr, 1) != pdPASS) playing = false;
+    return;
+  }
   static uint32_t lastTry = 0;
   if (wantVer.length() && wantVer != pcmVer && millis() - lastTry > 30000) {
     lastTry = millis();
@@ -157,6 +230,7 @@ void chimeLoop(const char *serverUrl) {
 
 void chimeSetup() {}
 void chimeOnHeaders(long, const String &, const String &, int) {}
+void sayOnHeaders(const String &, int) {}
 void chimeLoop(const char *) {}
 
 #endif

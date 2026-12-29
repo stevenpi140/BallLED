@@ -22,17 +22,35 @@ class MLB:
 
     async def fetch(self, client: httpx.AsyncClient, cfg: Config, day: date) -> list[Game]:
         us = us_dates_for(day)
+        # 得分紀錄（看得出全壘打）會讓資料多一倍，有比賽進行中才要
+        plays = getattr(self, "_live", False)
         r = await client.get(
             URL,
             params={
                 "sportId": 1,
                 "startDate": us[0].isoformat(),
                 "endDate": us[-1].isoformat(),
-                "hydrate": "linescore,probablePitcher,venue,decisions,seriesStatus",
+                "hydrate": "linescore,probablePitcher,venue,decisions,seriesStatus" + (",scoringplays" if plays else ""),
             },
         )
         r.raise_for_status()
-        return parse(r.json(), cfg, day)
+        games = parse(r.json(), cfg, day, plays)
+        self._live = any(g.state == "live" for g in games)
+        return games
+
+
+def _homers(g: dict) -> list[tuple]:
+    """全壘打清單 [(編號, "away" / "home", 打者)]。"""
+    out = []
+    for p in g.get("scoringPlays") or []:
+        if (p.get("result") or {}).get("event") != "Home Run":
+            continue
+        about = p.get("about") or {}
+        who = last_name(((p.get("matchup") or {}).get("batter") or {}).get("fullName", ""))
+        res = p["result"]
+        key = f"{about.get('inning')}-{about.get('halfInning')}-{res.get('awayScore')}-{res.get('homeScore')}"
+        out.append((key, "away" if about.get("halfInning") == "top" else "home", who))
+    return out
 
 
 def _series(g: dict, gt: str) -> tuple[int, int] | None:
@@ -62,7 +80,7 @@ def _side(t: dict) -> TeamLine:
     )
 
 
-def parse(data: dict, cfg: Config, day: date) -> list[Game]:
+def parse(data: dict, cfg: Config, day: date, plays: bool = False) -> list[Game]:
     tz = cfg.tz
     games: list[Game] = []
     for d in data.get("dates", []):
@@ -132,6 +150,7 @@ def parse(data: dict, cfg: Config, day: date) -> list[Game]:
                     if state == "live"
                     else None,
                     detail="延賽" if state == "postponed" else detailed,
+                    extra={"homers": _homers(g)} if plays and state in ("live", "final") else {},
                 )
             )
     return games

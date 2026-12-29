@@ -5,6 +5,7 @@
   python -m scoreboard preview          抓今天的真實資料輸出預覽 PNG
   python -m scoreboard probe cpbl       把某聯盟的原始回應存成 JSON，介面改版時用來除錯
   python -m scoreboard f1-token         貼上 formula1.com 的 cookie，把 F1 即時計時用的 token 寫進設定檔
+  python -m scoreboard ha-setup         從 Home Assistant 讀室內溫濕度：貼權杖、選感測器
   python -m scoreboard f1-token --from-chrome   從專用 debug Chrome 自動讀 cookie、寫入設定檔（用完預設關掉該 Chrome）
 """
 
@@ -22,6 +23,20 @@ from . import playlist
 from .render import Renderer
 
 
+LOG_MAX_BYTES, LOG_BACKUPS = 5 * 1024 * 1024, 2  # serve.log 滿 5MB 就換新檔，另外保留 2 份舊的（最多約 15MB）
+
+
+def _log_to_file(path: str, max_bytes: int = LOG_MAX_BYTES, backups: int = LOG_BACKUPS):
+    """紀錄寫進檔案並限制大小。要由程式自己寫檔才能換檔，不能用 >> serve.log 導向（檔案會被佔住）。"""
+    import logging
+    from logging.handlers import RotatingFileHandler
+
+    h = RotatingFileHandler(path, maxBytes=max_bytes, backupCount=backups, encoding="utf-8")
+    h.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    logging.basicConfig(level=logging.INFO, handlers=[h], force=True)
+    return h
+
+
 def cmd_serve(a):
     import os
 
@@ -29,7 +44,11 @@ def cmd_serve(a):
 
     os.environ["SCOREBOARD_CONFIG"] = a.config
     os.environ["SCOREBOARD_PORT"] = str(a.port)  # mDNS 廣播用：讓看板知道要連哪個埠
-    uvicorn.run("scoreboard.server:app", host=a.host, port=a.port)
+    if a.log_file:
+        _log_to_file(a.log_file)
+        uvicorn.run("scoreboard.server:app", host=a.host, port=a.port, log_config=None)  # uvicorn 的紀錄也走上面的檔案
+    else:
+        uvicorn.run("scoreboard.server:app", host=a.host, port=a.port)
 
 
 async def _real_games(cfg: Config, day: date | None):
@@ -348,6 +367,50 @@ def cmd_f1_token(a):
         raise SystemExit(1)
 
 
+def cmd_ha_setup(a):
+    """設定 Home Assistant：找到 HA、貼上權杖、從清單選溫度和濕度感測器，寫進 config.yaml。"""
+    import getpass
+
+    import httpx
+
+    from . import homeassistant as ha
+    from .settings import save
+
+    print("在區網找 Home Assistant…")
+    found = a.url or ha.discover()
+    url = input(f"Home Assistant 網址{f'（直接按 Enter 用 {found}）' if found else ''}：").strip() or found
+    if not url:
+        raise SystemExit("沒有網址，結束。")
+    url = url.rstrip("/")
+    print(f"\n到 {url}/profile/security 最下面「長期存取權杖」按「建立權杖」，複製後貼在這裡按 Enter。")
+    print("為了安全，貼上的內容不會顯示在畫面上。")
+    token = getpass.getpass("> ").strip()
+    try:
+        found_sensors = ha.sensors(url, token)
+    except httpx.HTTPError as e:
+        raise SystemExit(f"讀取失敗：{ha.describe_error(e)}") from None
+    picked = {}
+    for kind, name in (("temperature", "溫度"), ("humidity", "濕度")):
+        items = found_sensors[kind]
+        print(f"\n{name}感測器：")
+        for i, s in enumerate(items, 1):
+            print(f"  {i:2}. {s['name']}  {s['state']}  ({s['id']})")
+        ans = input(f"選哪一個{name}（輸入號碼{'' if kind == 'temperature' else '，直接按 Enter = 不用'}）：").strip()
+        if ans.isdigit() and 1 <= int(ans) <= len(items):
+            picked[kind] = items[int(ans) - 1]["id"]
+        elif kind == "temperature":
+            raise SystemExit("沒有選溫度感測器，結束，設定沒有改動。")
+        else:
+            picked[kind] = ""
+    path = save(Config.load(a.config), {"home_assistant": {"url": url, "token": token, **picked}})
+    print(f"\n已寫入 {path}。")
+    try:
+        httpx.post(f"http://127.0.0.1:{a.port}/api/settings/reload", timeout=5).raise_for_status()
+        print("伺服器已套用，看板的時鐘頁一分鐘內會改用 Home Assistant 的讀數。")
+    except httpx.HTTPError:
+        print("伺服器沒有在跑，下次啟動時生效。")
+
+
 def main():
     ap = argparse.ArgumentParser(prog="scoreboard")
     ap.add_argument("--config", default="config.yaml")
@@ -356,7 +419,13 @@ def main():
     s = sub.add_parser("serve")
     s.add_argument("--host", default="0.0.0.0")
     s.add_argument("--port", type=int, default=8080)
+    s.add_argument("--log-file", default="", help="紀錄寫進這個檔案（滿 5MB 換新檔，最多約 15MB）；不填就印在畫面上")
     s.set_defaults(fn=cmd_serve)
+
+    h = sub.add_parser("ha-setup", help="從 Home Assistant 讀室內溫濕度：貼權杖、選感測器")
+    h.add_argument("--url", default="", help="HA 網址；不填就在區網自動找")
+    h.add_argument("--port", type=int, default=8080, help="看板伺服器的埠號")
+    h.set_defaults(fn=cmd_ha_setup)
 
     p = sub.add_parser("preview")
     p.add_argument("--demo", action="store_true", help="使用假資料預覽版面")

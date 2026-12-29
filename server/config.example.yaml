@@ -61,6 +61,36 @@ leagues:
 # 主隊：比賽固定排在總覽和輪播的最前面，贏球時看板放慶祝動畫。可以混合各聯盟，寫法同 teams（英文縮寫或中文關鍵字）
 favorites: []               # 例：[中信, LAD, GSW]。縮寫或隊名撞名時加聯盟：[MLB:PHI]（費城人）、[NBA:PHI]（七六人）、[PLG:勇士]
 
+# 板上動畫（只有微雪 ESP32-S3-RGB-Matrix，韌體要更新）
+animation:
+  transition: true      # 換頁滑動 / 淡入，比分和時鐘的數字像里程表一樣滾動
+  clips: favorites      # 全壘打、絕殺的全螢幕動畫：favorites 只有主隊 / all 所有比賽 / "off" 關掉
+
+# 室內溫濕度：驅動板上的感測器，顯示在時鐘頁。它在面板背後會被烤熱，offset = 真實溫度 - 讀到的溫度
+# 遙控頁「設定」→「室內溫濕度」填入溫度計的溫度，就會自動算好
+climate:
+  enabled: true
+  offset: 0
+
+# 從 Home Assistant 讀室內溫濕度（優先於看板上的感測器）。執行 python -m scoreboard ha-setup 會幫你填
+# token 是你的 HA 帳號權限，不要給別人；config.yaml 已經設定不會上傳
+home_assistant:
+  url: ""
+  token: ""
+  temperature: ""       # 例：sensor.living_room_temperature
+  humidity: ""
+
+# 語音播報（看板喇叭；伺服器要在 Windows 上）：主隊得分、終場講一句話，每天早上播主隊戰報
+# 夜間時段（brightness 的 night_start / night_end）和勿擾時不出聲
+announce:
+  enabled: false
+  volume: 80            # 0-100
+  voice: Zhiwei         # Zhiwei 男聲 / Yating、Hanhan 女聲
+  rate: 1.1             # 語速
+  morning:
+    enabled: true
+    time: "08:00"
+
 # 官方隊名 -> 你想顯示的短名（覆寫自動縮寫）
 aliases: {}
 #  臺北富邦勇士: 富邦

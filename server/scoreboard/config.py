@@ -27,6 +27,23 @@ DEFAULTS = {
         "plg": {"enabled": True, "teams": []},
         "f1": {"enabled": True, "teams": [], "sessions": ["race", "sprint", "qualifying", "sprint_qualifying"]},
     },
+    # 板上動畫（韌體要更新到有這個功能的版本，舊韌體會忽略）
+    "animation": {
+        "transition": True,  # 換頁時滑動 / 淡入，比分和時鐘的數字像里程表一樣滾動
+        "clips": "favorites",  # 全壘打、絕殺的全螢幕動畫：favorites 只有主隊 / all 所有比賽 / off 關掉
+    },
+    # 室內溫濕度（微雪驅動板上的 SHTC3）：顯示在時鐘頁。offset = 真實溫度 - 讀到的溫度
+    "climate": {"enabled": True, "offset": 0},
+    # 從 Home Assistant 讀溫濕度（python -m scoreboard ha-setup 會幫你填）。有設定就優先用它，讀不到才用看板上的感測器
+    "home_assistant": {"url": "", "token": "", "temperature": "", "humidity": ""},
+    # 語音播報（看板喇叭）：主隊得分、終場講一句話；每天早上播主隊戰報。夜間時段和勿擾時不出聲
+    "announce": {
+        "enabled": False,
+        "volume": 80,
+        "voice": "Zhiwei",  # Windows 內建台灣中文語音：Zhiwei 男聲 / Yating、Hanhan 女聲
+        "rate": 1.1,  # 語速，1 = 正常
+        "morning": {"enabled": True, "time": "08:00"},
+    },
     "aliases": {},
     "favorites": [],  # 主隊：比賽排在總覽和輪播的最前面（可以混合各聯盟，寫法同 teams）
     "chime": {

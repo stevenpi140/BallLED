@@ -14,6 +14,7 @@ from pathlib import Path
 import yaml
 from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap, CommentedSeq
+from ruamel.yaml.scalarstring import DoubleQuotedScalarString
 
 from .config import DEFAULTS, Config, _merge
 from .teams import CPBL_TEAMS, MLB_TEAMS, NBA_TEAMS, PLG_TEAMS, TPBL_TEAMS
@@ -45,6 +46,16 @@ def team_options() -> dict[str, list[dict]]:
     }
 
 
+VOICES = {"Zhiwei": "志偉（男聲）", "Yating": "雅婷（女聲）", "Hanhan": "涵涵（女聲）"}
+CLIP_MODES = ("favorites", "all", "off")
+
+
+def _clips_mode(v) -> str:
+    if v is False:  # YAML 會把沒加引號的 off 讀成 False
+        return "off"
+    return v if v in CLIP_MODES else "favorites"
+
+
 def current(cfg: Config) -> dict:
     r = cfg.raw
     leagues = {}
@@ -58,6 +69,9 @@ def current(cfg: Config) -> dict:
         leagues[k] = entry
     b, disp, cb = r["brightness"], r["display"], r.get("clock_break") or {}
     mq, cel, ch = r.get("marquee") or {}, r.get("celebrate") or {}, r.get("chime") or {}
+    an, cl = r.get("animation") or {}, r.get("climate") or {}
+    ann = r.get("announce") or {}
+    mo = ann.get("morning") or {}
     return {
         "favorites": [str(t) for t in r.get("favorites") or []],
         "leagues": leagues,
@@ -69,12 +83,17 @@ def current(cfg: Config) -> dict:
         "marquee": {"enabled": bool(mq.get("enabled")), "text": str(mq.get("text") or "")},
         "celebrate": {"enabled": bool(cel.get("enabled")), "text": str(cel.get("text") or "")},
         "chime": {"enabled": bool(ch.get("enabled")), "volume": int(ch.get("volume", 70))},
+        "animation": {"transition": bool(an.get("transition", True)), "clips": _clips_mode(an.get("clips"))},
+        "climate": {"enabled": bool(cl.get("enabled", True)), "offset": float(cl.get("offset") or 0)},
+        "announce": {"enabled": bool(ann.get("enabled")), "volume": int(ann.get("volume", 80)),
+                     "voice": str(ann.get("voice") or "Zhiwei"),
+                     "morning": {"enabled": bool(mo.get("enabled", True)), "time": str(mo.get("time") or "08:00")}},
     }
 
 
 def describe() -> dict:
     """給遙控頁畫表單用的選項。"""
-    return {"teams": team_options(), "league_names": LEAGUE_NAMES, "f1_sessions": F1_SESSIONS}
+    return {"teams": team_options(), "league_names": LEAGUE_NAMES, "f1_sessions": F1_SESSIONS, "voices": VOICES}
 
 
 # ---------- 檢查 ----------
@@ -212,6 +231,42 @@ def validate(data: dict) -> dict:
             out["chime"]["enabled"] = _bool(c["enabled"])
         if "volume" in c:
             out["chime"]["volume"] = _int(c["volume"], 0, 100, "報時音量")
+    if "animation" in data:
+        a = data["animation"] or {}
+        out["animation"] = {}
+        if "transition" in a:
+            out["animation"]["transition"] = _bool(a["transition"])
+        if "clips" in a:
+            if a["clips"] not in CLIP_MODES:
+                raise ValueError("全螢幕動畫只能選：只有主隊、所有比賽、關掉")
+            out["animation"]["clips"] = a["clips"]
+    if "climate" in data:
+        c = data["climate"] or {}
+        out["climate"] = {}
+        if "enabled" in c:
+            out["climate"]["enabled"] = _bool(c["enabled"])
+        if "offset" in c:
+            out["climate"]["offset"] = _num(c["offset"], -20, 20, "溫度校正")
+    if "announce" in data:
+        a = data["announce"] or {}
+        out["announce"] = {}
+        if "enabled" in a:
+            out["announce"]["enabled"] = _bool(a["enabled"])
+        if "volume" in a:
+            out["announce"]["volume"] = _int(a["volume"], 0, 100, "播報音量")
+        if "voice" in a:
+            if a["voice"] not in VOICES:
+                raise ValueError("沒有這個播報語音")
+            out["announce"]["voice"] = a["voice"]
+        if "morning" in a:
+            m = a["morning"] or {}
+            out["announce"]["morning"] = {}
+            if "enabled" in m:
+                out["announce"]["morning"]["enabled"] = _bool(m["enabled"])
+            if "time" in m:
+                if not HHMM.match(str(m["time"])):
+                    raise ValueError("早安戰報時間要寫成 08:00 這種格式")
+                out["announce"]["morning"]["time"] = str(m["time"])
     return out
 
 
@@ -235,6 +290,8 @@ def _apply(node: CommentedMap, changes: dict):
             _apply(child, v)
         elif isinstance(v, list):
             node[k] = _flow(v)
+        elif isinstance(v, str) and yaml.safe_load(v) != v:
+            node[k] = DoubleQuotedScalarString(v)  # 沒加引號的 10:00 會被讀成 600（六十進位）、off 會變成 False
         else:
             node[k] = v
 

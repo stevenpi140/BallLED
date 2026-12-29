@@ -22,7 +22,7 @@ def build(r: Renderer, cfg: Config, games: list[Game], now: datetime, note: str 
     live_hold = int(disp["live_page_seconds"] * 1000)
     if not games:
         msg = note or "今日沒有追蹤的比賽"
-        return [Page("idle", 15000, r.idle(now, msg=msg), clock_msg=msg, id="idle", title="時鐘")]
+        return [Page("idle", 15000, r.idle(now, msg=msg), clock_msg=msg, id="idle", title="時鐘", rolls=r.clock_rolls())]
     if not full:
         f1_live = [g for g in games if g.league == "F1" and g.state == "live"]
         if f1_live:
@@ -58,7 +58,7 @@ def _game_pages(r: Renderer, g: Game, now: datetime, hold: int, live_hold: int, 
 
 def _game_page(r: Renderer, g: Game, now: datetime, hold: int, live_hold: int, tomorrow: bool = False) -> Page:
     live = g.state == "live"
-    return Page("game", live_hold if live else hold, r.game(g, now, tomorrow), live, id=page_id(g),
+    return Page("game", live_hold if live else hold, r.game(g, now, tomorrow), live, id=page_id(g), rolls=r.score_rolls(g),
                 title=g.race.gp + " " + g.race.session if g.race else f"{g.away.name} vs {g.home.name}")
 
 
@@ -102,7 +102,7 @@ def clock_page(r: Renderer, games: list[Game], now: datetime, tomorrow: bool = F
         msg = f"{'明日' if tomorrow else '今日'}共 {len(games)} 場比賽"
     else:
         msg = ""
-    p = Page("clock", 15000, None, clock_msg=msg, id="clock", title="時鐘插播")  # type: ignore[arg-type]
+    p = Page("clock", 15000, None, clock_msg=msg, id="clock", title="時鐘插播", rolls=r.clock_rolls())  # type: ignore[arg-type]
     p.image = r.idle(now, msg=clock_text(p, now))
     return p
 

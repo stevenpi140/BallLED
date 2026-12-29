@@ -25,6 +25,29 @@ def led_color(rgb: tuple[int, int, int], min_peak: int = 190) -> tuple[int, int,
     return tuple(min(255, int(c * k)) for c in rgb)  # type: ignore[return-value]
 
 
+
+# 隊伍底板用的第二代表色（單場頁、總覽頁的漸層底）。只列「主色旁邊放另一個顏色比較好認」的隊，
+# 例如勇士和湖人主色都是金黃，底板一個寶藍、一個紫。沒列的就用主色
+PLATE_COLORS: dict[tuple[str, str], str] = {
+    **{("MLB", k): v for k, v in {
+        "LAA": "#003263", "BOS": "#0C2340", "CLE": "#00385D", "DET": "#0C2340", "HOU": "#002D62", "WSH": "#14225A",
+        "NYM": "#002D72", "ATH": "#003831", "SD": "#5A3A20", "SEA": "#0C2C56", "STL": "#0C2340", "TB": "#092C5C",
+        "TEX": "#C0111F", "MIN": "#002B5C", "PHI": "#002D72", "ATL": "#13274F", "CHC": "#0E3386", "MIL": "#12284B",
+        "NYY": "#0C2340"}.items()},
+    **{("NBA", k): v for k, v in {
+        "BKN": "#707070", "CHA": "#1D1160", "CLE": "#860038", "DAL": "#00285E", "DEN": "#0E2240", "DET": "#1D42BA",
+        "GSW": "#1D428A", "IND": "#002D62", "LAC": "#1D428A", "LAL": "#552583", "MIN": "#0C2340", "NOP": "#0C2340",
+        "NYK": "#006BB6", "OKC": "#007AC1", "PHI": "#006BB6", "PHX": "#3A1E9A", "WAS": "#002B5C"}.items()},
+}
+
+
+def plate_color(league: str, code: str, primary: tuple[int, int, int], peak: int = 120) -> tuple[int, int, int]:
+    """底板顏色：最亮通道固定在 peak，每一隊的底板亮度才會一致，白字疊上去也看得清楚。"""
+    hx = PLATE_COLORS.get((league, code))
+    r = hex_rgb(hx) if hx else primary
+    m = max(r) or 1
+    return tuple(int(c * peak / m) for c in r)  # type: ignore[return-value]
+
 # MLB：statsapi team id -> (縮寫, 中文, 顏色)
 MLB_TEAMS: dict[int, tuple[str, str, str]] = {
     108: ("LAA", "天使", "#BA0021"),

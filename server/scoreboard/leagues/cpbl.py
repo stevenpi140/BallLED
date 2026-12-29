@@ -371,6 +371,11 @@ def apply_live(g: Game, data: dict):
     logs = _rows(data.get("LiveLogJson"))
     if not logs:
         return
+    # 全壘打：同一支可能有好幾列紀錄，用局數、上下半局、事件編號和打者去掉重複
+    homers = {(f"{x.get('InningSeq')}-{x.get('VisitingHomeType')}-{x.get('MainEventNo')}-{x.get('HitterName')}",
+               "away" if to_int(x.get("VisitingHomeType")) == 1 else "home", str(x.get("HitterName") or ""))
+              for x in logs if x.get("ActionName") in ("全壘打", "場內全壘打")}
+    g.extra["homers"] = sorted(homers)
     order = {id(x): i for i, x in enumerate(logs)}
     last = max(logs, key=lambda x: (to_int(x.get("InningSeq")) or 0, to_int(x.get("VisitingHomeType")) or 0,
                                     to_int(x.get("MainEventNo")) or 0, order[id(x)]))

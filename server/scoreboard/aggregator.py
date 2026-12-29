@@ -19,7 +19,7 @@ import httpx
 
 from .config import Config
 from .leagues import ALL
-from .events import scoring_event
+from .events import late_lead, new_homers, scoring_event, walkoff
 from .leagues.base import UA
 from .models import Game
 
@@ -55,6 +55,9 @@ class Aggregator:
         self._task: asyncio.Task | None = None
         self.events: dict[str, dict] = {}  # "MLB:12345" -> {"side": "away", "at": 時間}：最近一次值得插隊的得分
         self.final_at: dict[str, float] = {}  # "MLB:12345" -> 看到它變成終場的時間
+        self.late: dict[str, str] = {}  # "NBA:123" -> 最後幾秒超前的那一隊（終場時用來判斷絕殺）
+        self.on_clip = None  # 全壘打 / 絕殺時呼叫 on_clip(種類, game, 那一隊, 球員)：看板播全螢幕動畫
+        self.on_update = None  # 每場更新時呼叫 on_update(上一次, 這次, 得分的那一隊, 最後幾秒超前的那一隊)：語音播報
         self.on_win = None  # 主隊贏球時呼叫 on_win(game, 贏的那隊)：看板跑慶祝動畫
 
     def reconfigure(self):
@@ -112,6 +115,12 @@ class Aggregator:
             side = scoring_event(before, g)
             if side:
                 self.events[key] = {"side": side, "at": now}
+            if before is not None and self.on_update is not None:
+                try:
+                    self.on_update(before, g, side, self.late.get(key))
+                except Exception as e:  # 播報失敗不影響比分更新
+                    log.warning("語音播報失敗：%s", e)
+            self._clips(key, before, g)
             if g.state == "final" and before is not None and before.state != "final":
                 self.final_at[key] = now
                 self._celebrate(g)
@@ -119,6 +128,23 @@ class Aggregator:
                 g.extra["scored"] = self.events[key]
             if key in self.final_at:
                 g.extra["final_at"] = self.final_at[key]
+
+    def _clips(self, key: str, before: Game | None, g: Game):
+        """全壘打、絕殺：通知看板播動畫。再見全壘打只播絕殺。"""
+        if self.on_clip is None:
+            return
+        try:
+            won = walkoff(before, g, self.late.get(key))
+            if won:
+                self.on_clip("walkoff", g, getattr(g, won), "")
+            else:
+                for side, who in new_homers(before, g)[-1:]:
+                    self.on_clip("homerun", g, getattr(g, side), who)
+            side = late_lead(before, g)
+            if side:
+                self.late[key] = side
+        except Exception as e:  # 動畫失敗不影響比分更新
+            log.warning("全螢幕動畫失敗：%s", e)
 
     def _celebrate(self, g: Game):
         """比賽剛變成終場，而且贏的是主隊（favorites）：通知看板慶祝。"""
@@ -167,6 +193,14 @@ class Aggregator:
             log.warning("%s 更新失敗：%s", lg.name, st.error)
         self.updated_at = time.time()
 
+    async def fetch_day(self, day: date) -> list[Game]:
+        """另外抓某一天的比賽（早安戰報用），不影響正在輪播的資料。抓不到的聯盟略過。"""
+        async with make_client() as client:
+            # 用新的 adapter：有些會記住上一次的狀態（例如 MLB 要不要抓逐球紀錄），不能混在一起
+            got = await asyncio.gather(*(type(s.league)().fetch(client, self.cfg, day) for s in self.states),
+                                       return_exceptions=True)
+        return [g for r in got if isinstance(r, list) for g in r]
+
     async def refresh_tomorrow(self, client: httpx.AsyncClient, st: LeagueState):
         lg = st.league
         day: date = self.today() + timedelta(days=1)
@@ -188,6 +222,7 @@ class Aggregator:
                     day = self.today()
                     self.events.clear()
                     self.final_at.clear()
+                    self.late.clear()
                     for s in self.states:
                         s.games, s.next_due = [], 0
                         s.tomorrow, s.tomorrow_due = [], 0

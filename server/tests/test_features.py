@@ -239,6 +239,16 @@ def test_settings_save_keeps_comments_and_secrets(tmp_path):
     assert cfg.raw["brightness"]["night_start"] == "23:30"
 
 
+def test_settings_save_quotes_times(tmp_path):
+    """沒加引號的 10:00 會被 YAML 讀成 600，off 會變成 False。"""
+    cfg = Config.load(tmp_path / "config.yaml")
+    settings.save(cfg, settings.validate({"announce": {"morning": {"time": "10:00"}}, "animation": {"clips": "off"},
+                                          "brightness": {"night_start": "22:15", "night_end": "07:00"}}))
+    raw = Config.load(tmp_path / "config.yaml").raw
+    assert raw["announce"]["morning"]["time"] == "10:00" and raw["animation"]["clips"] == "off"
+    assert raw["brightness"]["night_start"] == "22:15" and raw["brightness"]["night_end"] == "07:00"
+
+
 def test_settings_save_keeps_crlf(tmp_path):
     p = tmp_path / "config.yaml"
     p.write_bytes("# c\r\nbrightness:\r\n  day: 160   # x\r\n".encode("utf-8"))
@@ -305,3 +315,19 @@ def test_celebrate_test_endpoint(monkeypatch):
         h = c.get("/frame?after=").headers
         assert h["X-Marquee-In"] == "0" and h["X-Marquee-Id"].startswith("win-test")
         assert c.get(f"/marquee.bin?id={h['X-Marquee-Id']}").status_code == 200
+
+
+def test_dim_keeps_hue():
+    """底板調暗時不能變色（以前湖人紫的暗端會變藍、火箭紅會變紫）。"""
+    import colorsys
+
+    from scoreboard.render import _dim, _light
+
+    def hue(c):
+        return colorsys.rgb_to_hsv(*(_light(v) for v in c))[0] * 360
+
+    for color in [(206, 17, 65), (85, 37, 130), (29, 66, 138)]:
+        assert _dim(color, 1.0) == color
+        for k in (0.7, 0.5, 0.3):
+            assert abs(hue(_dim(color, k)) - hue(color)) < 3
+    assert _dim((0, 0, 0), 0.5) == (0, 0, 0)
